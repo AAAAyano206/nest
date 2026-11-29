@@ -11,7 +11,7 @@ import sqlite3
 from pathlib import Path
 from typing import List, Tuple
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class DbError(RuntimeError):
@@ -96,6 +96,32 @@ MIGRATIONS: List[Tuple[int, List[str]]] = [
             """,
             "CREATE INDEX IF NOT EXISTS changes_user_seq ON changes(user_id, seq)",
             "CREATE INDEX IF NOT EXISTS changes_user_path ON changes(user_id, path)",
+        ],
+    ),
+    (
+        3,
+        [
+            """
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                progress REAL NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 3,
+                run_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                last_error TEXT,
+                result TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS jobs_user_created ON jobs(user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS jobs_status_run ON jobs(status, run_at)",
         ],
     ),
 ]

@@ -117,6 +117,25 @@ class NestClient:
     def changes(self, since: int = 0, limit: int = 500):
         return self.request("GET", "/api/v1/changes?since=%d&limit=%d" % (since, limit))
 
+    def job(self, job_id: str):
+        return self.request("GET", "/api/v1/jobs/" + job_id)
+
+    def jobs(self, status: str = "", limit: int = 50):
+        query = "/api/v1/jobs?limit=%d" % int(limit)
+        if status:
+            query += "&status=" + status
+        return self.request("GET", query)
+
+    def enqueue_job(self, kind: str, payload=None, delay: float = 0.0, max_attempts: int = 0):
+        body = {"kind": kind, "payload": payload or {}, "delay": delay}
+        if max_attempts:
+            body["max_attempts"] = int(max_attempts)
+        return self.request("POST", "/api/v1/jobs", body)
+
+    def cancel_job(self, job_id: str):
+        self.request("POST", "/api/v1/jobs/" + job_id + "/cancel")
+        return True
+
     def check_blobs(self, shas):
         return self.request("POST", "/api/v1/blobs/check", {"shas": list(shas)})["missing"]
 

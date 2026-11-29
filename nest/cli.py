@@ -236,6 +236,63 @@ def cmd_versions(args) -> int:
     return 0
 
 
+def _print_job(job: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(job, ensure_ascii=False, indent=2))
+        return
+    print("任务 %s" % job["id"])
+    print("  类型   %s" % job["kind"])
+    print("  状态   %s（%.0f%%，第 %d/%d 次）" % (
+        job["status"], job["progress"] * 100, job["attempts"], job["max_attempts"]))
+    print("  创建   %s" % job["created_at"])
+    if job.get("last_error"):
+        print("  错误   %s" % job["last_error"])
+    if job.get("result"):
+        print("  结果   %s" % json.dumps(job["result"], ensure_ascii=False))
+
+
+def cmd_jobs(args) -> int:
+    client = _client(args)
+    action = getattr(args, "jobs_action", "list") or "list"
+    if action == "enqueue":
+        try:
+            payload = json.loads(args.payload) if args.payload else {}
+        except json.JSONDecodeError:
+            print("nest: --payload 要是合法 JSON", file=sys.stderr)
+            return 2
+        job = client.enqueue_job(args.kind, payload, delay=args.delay)
+        if args.json:
+            _print_job(job, True)
+        else:
+            print("已排队：%s %s" % (job["id"][:8], job["kind"]))
+        return 0
+    if action == "show":
+        _print_job(client.job(args.job_id), args.json)
+        return 0
+    if action == "cancel":
+        client.cancel_job(args.job_id)
+        print("已取消 %s" % args.job_id[:8])
+        return 0
+    payload = client.jobs(getattr(args, "status", "") or "", getattr(args, "limit", 20) or 20)
+    if action == "kinds":
+        for kind in payload.get("kinds") or []:
+            print(kind)
+        return 0
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    rows = payload.get("jobs") or []
+    if not rows:
+        print("（还没有任务）")
+        return 0
+    for job in rows:
+        print("%s  %-14s %-9s %3.0f%%  %s" % (
+            job["id"][:8], job["kind"], job["status"], job["progress"] * 100,
+            job.get("last_error") or ""))
+    print("共 %d 个任务" % len(rows))
+    return 0
+
+
 def cmd_stats(args) -> int:
     payload = _client(args).stats()
     if args.json:
@@ -456,6 +513,24 @@ def build_parser() -> argparse.ArgumentParser:
     watch_parser.add_argument("--timeout", type=int, default=3600)
     watch_parser.add_argument("-v", "--verbose", action="store_true", help="也打印心跳")
     watch_parser.set_defaults(func=cmd_watch)
+
+    jobs_parser = sub.add_parser("jobs", parents=[output], help="后台任务")
+    jobs_parser.add_argument("--status", default="", help="只看某个状态")
+    jobs_parser.add_argument("-n", "--limit", type=int, default=20)
+    jobs_parser.set_defaults(func=cmd_jobs, jobs_action="list")
+    jobs_sub = jobs_parser.add_subparsers(dest="jobs_action")
+    jobs_enqueue = jobs_sub.add_parser("enqueue", parents=[output], help="排一个任务")
+    jobs_enqueue.add_argument("kind", help="任务类型（nest jobs kinds 可看）")
+    jobs_enqueue.add_argument("--payload", default="", help="JSON 参数，比如 '{\"path\": \"docs\"}'")
+    jobs_enqueue.add_argument("--delay", type=float, default=0.0, help="延迟多少秒再跑")
+    jobs_enqueue.set_defaults(func=cmd_jobs)
+    jobs_show = jobs_sub.add_parser("show", parents=[output], help="看任务详情")
+    jobs_show.add_argument("job_id")
+    jobs_show.set_defaults(func=cmd_jobs)
+    jobs_cancel = jobs_sub.add_parser("cancel", parents=[output], help="取消任务")
+    jobs_cancel.add_argument("job_id")
+    jobs_cancel.set_defaults(func=cmd_jobs)
+    jobs_sub.add_parser("kinds", parents=[output], help="有哪些任务类型").set_defaults(func=cmd_jobs)
 
     sub.add_parser("stats", parents=[output], help="服务端统计").set_defaults(func=cmd_stats)
     sub.add_parser("status", parents=[output], help="看看服务和登录状态").set_defaults(func=cmd_status)

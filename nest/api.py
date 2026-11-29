@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, auth, db, search, storage
+from . import __version__, auth, db, jobs, search, storage
 from .config import MAX_BODY, Config
 
 
@@ -233,6 +233,52 @@ def file_commit(conn, request: Request) -> Response:
         conn, request.app_blobs, request.user["id"], path, sha, note=str(payload.get("note") or "")
     )
     return json_response(result, status=201)
+
+
+@route("POST", r"^/api/v1/jobs$")
+def job_create(conn, request: Request) -> Response:
+    payload = _json_body(request)
+    kind = str(payload.get("kind") or "").strip()
+    if not kind:
+        raise ApiError(400, "bad_request", "缺少 kind")
+    try:
+        job = jobs.enqueue(
+            conn,
+            request.user["id"],
+            kind,
+            payload.get("payload") or {},
+            delay=float(payload.get("delay") or 0),
+            max_attempts=int(payload.get("max_attempts") or jobs.MAX_ATTEMPTS),
+        )
+    except jobs.JobError as exc:
+        raise ApiError(400, "bad_job", str(exc))
+    return json_response(job, status=201)
+
+
+@route("GET", r"^/api/v1/jobs$")
+def job_list(conn, request: Request) -> Response:
+    status = request.query.get("status", [""])[0]
+    try:
+        limit = int(request.query.get("limit", ["50"])[0] or 50)
+    except ValueError:
+        raise ApiError(400, "bad_query", "limit 要是整数")
+    rows = jobs.list_jobs(conn, request.user["id"], status, limit)
+    return json_response({"jobs": rows, "count": len(rows), "kinds": jobs.kinds()})
+
+
+@route("POST", r"^/api/v1/jobs/(?P<job_id>[0-9a-f]+)/cancel$")
+def job_cancel(conn, request: Request) -> Response:
+    if not jobs.cancel(conn, request.user["id"], request.params["job_id"]):
+        raise ApiError(404, "job_not_found", "任务不存在或已经结束")
+    return Response(status=204)
+
+
+@route("GET", r"^/api/v1/jobs/(?P<job_id>[0-9a-f]+)$")
+def job_show(conn, request: Request) -> Response:
+    job = jobs.get(conn, request.user["id"], request.params["job_id"])
+    if job is None:
+        raise ApiError(404, "job_not_found", "任务不存在")
+    return json_response(job)
 
 
 @route("GET", r"^/api/v1/changes$")
@@ -456,6 +502,7 @@ def make_handler(app: App):
 
 def serve(config: Config) -> ThreadingHTTPServer:
     app = App(config)
+    jobs.start_worker(config)
     server = ThreadingHTTPServer((config.host, config.port), make_handler(app))
     server.daemon_threads = True
     return server

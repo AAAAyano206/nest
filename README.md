@@ -26,6 +26,7 @@
 | 协议 | 手写 HTTP/1.1 + JSON API，`docs/protocol.md` 是唯一契约 |
 | 同步 | `nest sync` 增量推拉一个目录；只传服务端缺的 blob；冲突时本地留 `.conflict-<主机>-<时间>` 副本 |
 | 事件流 | `GET /api/v1/events`（SSE）+ `nest watch`，改动实时可见 |
+| 后台任务 | 服务端小 worker：`index.reindex` / `blob.verify` / `storage.gc`，失败退避重试，进度可查 |
 | 内容检索 | 文本文件入库时建索引，`nest search 关键词` 按内容找文件；英文按词、中文按二字组 |
 | 单测 | 纯标准库 + pytest，不依赖外部服务 |
 
@@ -97,6 +98,26 @@ nest search 冲突                # 按内容搜（文本文件会自动建索�
 - 本地删掉的文件默认**不会**删远端；确定要删加 `--delete`。
 - 远端删掉的、本地没改过的文件，会被同步删除。
 
+## 后台任务
+
+服务端 `nest serve` 启动时会带一个后台 worker。可以把耗时的事排成任务：
+
+```bash
+nest jobs                      # 看最近的任务
+nest jobs kinds                # 有哪些任务类型
+nest jobs enqueue index.reindex --payload '{"path": "docs"}'
+nest jobs enqueue blob.verify
+nest jobs enqueue storage.gc
+nest jobs show <id>            # 进度、重试次数、结果
+nest jobs cancel <id>          # 取消还没开始的任务
+```
+
+- `index.reindex`：按当前版本重建内容索引（可只重建某个前缀）
+- `blob.verify`：逐个 blob 重算 sha256，发现不一致就失败并列出前几个
+- `storage.gc`：删掉没有版本引用的 blob
+
+任务失败会按 `max_attempts`（默认 3）退避重试，最终失败会留下 `last_error`。
+
 ## 命令
 
 | 命令 | 作用 |
@@ -114,6 +135,7 @@ nest search 冲突                # 按内容搜（文本文件会自动建索�
 | `nest sync <目录> [--dry-run] [--delete]` | 增量同步一个目录 |
 | `nest changes [--since]` / `watch` | 看变更日志 / 盯事件流 |
 | `nest search <词> [-n]` | 按文件内容搜索（中文二字词也可以） |
+| `nest jobs [enqueue/show/cancel/kinds]` | 后台任务：排队、查看、取消 |
 | `nest migrate` / `gc [--apply]` | 迁移 schema / 清理孤儿 blob |
 | `nest passwd <名字>` | 改口令 |
 

@@ -130,11 +130,34 @@ token 可以用 `Authorization` 头，也可以放在 `?token=`（浏览器 Even
 
 只索引文本文件（后缀白名单或能按 UTF-8 解码且小于 2MB），二进制自动跳过。
 
+### POST /jobs
+
+```json
+{"kind": "index.reindex", "payload": {"path": "docs"}, "delay": 0, "max_attempts": 3}
+→ 201 {"id": "…", "status": "pending", "kind": "index.reindex", …}
+```
+
+任务类型：`index.reindex`、`blob.verify`、`storage.gc`。
+
+### GET /jobs?status=&limit=
+
+```json
+{"jobs": [ … ], "count": 3, "kinds": ["blob.verify", "index.reindex", "storage.gc"]}
+```
+
+### GET /jobs/<id>
+
+支持 id 前缀；不存在返回 `404 job_not_found`。
+
+### POST /jobs/<id>/cancel
+
+只能取消 `pending` / `running` 的任务，成功返回 `204`，否则 `404`。
+
 ### GET /stats
 
 ```json
 {"files": 12, "versions": 30, "blobs": 18, "blob_bytes": 4096,
- "logical_bytes": 8192, "saved_bytes": 4096, "users": 2, "schema": 3,
+ "logical_bytes": 8192, "saved_bytes": 4096, "users": 2, "schema": 4,
  "search": {"documents": 4, "bytes": 13478, "mode": "fts"}}
 ```
 

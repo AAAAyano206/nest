@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.0 — 2026-11-29
+
+后台任务。
+
+- schema v3：`jobs` 表（状态、进度、重试次数、结果、错误）
+- 服务端 worker：`nest serve` 自动启动，按 `run_at` 领取 pending 任务
+- 内置任务：`index.reindex`、`blob.verify`、`storage.gc`
+- 失败按次数退避重试（默认 3 次），最终失败留 `last_error`
+- API：`POST /jobs`、`GET /jobs`、`GET /jobs/<id>`、`POST /jobs/<id>/cancel`
+- CLI：`nest jobs`、`nest jobs kinds/enqueue/show/cancel`
+
 ## v0.3.0 — 2026-11-29
 
 按内容搜索。
