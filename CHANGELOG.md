@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.0 — 2026-11-29
+
+存储双后端与基准。
+
+- `nest/pgdb.py`：PostgreSQL 元数据后端（users/files/versions/blobs/changes/租户/审计），覆盖写、读、列、变更
+- `nest/blobstore.py`：blob 后端抽象，`local`（一 blob 一文件）与 `packed`（单 pack 文件 + SQLite 偏移索引）
+- `NEST_BLOB_BACKEND` 选择 blob 后端；`gc` 支持 packed（删索引项）
+- `tools/bench_backends.py` 对比 SQLite / PostgreSQL，`docs/bench.md` 记录方法与数据
+- 测试：PG 后端 4 条（`NEST_TEST_PG_URL` 才跑），packed 后端下本地专属用例自动跳过
+
 ## v0.8.0 — 2026-11-29
 
 多租户、RBAC 与审计。

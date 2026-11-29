@@ -561,11 +561,7 @@ def blobs_check(conn, request: Request) -> Response:
     shas = payload.get("shas") or []
     if not isinstance(shas, list):
         raise ApiError(400, "bad_request", "shas 要是数组")
-    missing = [
-        str(sha)
-        for sha in shas
-        if not storage.blob_path(request.app_blobs, str(sha)).exists()
-    ]
+    missing = [str(sha) for sha in shas if not storage.has_blob(request.app_blobs, str(sha))]
     return json_response({"missing": missing})
 
 

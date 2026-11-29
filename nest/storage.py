@@ -50,34 +50,31 @@ def blob_path(blobs_dir: Path, sha: str) -> Path:
 
 
 def ensure_blob(blobs_dir: Path, data: bytes) -> str:
-    """把内容写进 blobs（已存在就直接返回 sha）。"""
+    """把内容写进 blob 后端（已存在就直接返回 sha）。"""
+
+    from . import blobstore
 
     sha = sha256_bytes(data)
-    target = blob_path(blobs_dir, sha)
-    if target.exists() and target.stat().st_size == len(data):
+    store = blobstore.open_store(blobs_dir)
+    if store.has(sha):
         return sha
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".tmp-")
-    try:
-        with os.fdopen(handle, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, target)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    store.put(sha, data)
     return sha
 
 
+def has_blob(blobs_dir: Path, sha: str) -> bool:
+    from . import blobstore
+
+    return blobstore.open_store(blobs_dir).has(sha)
+
+
 def read_blob(blobs_dir: Path, sha: str) -> bytes:
-    path = blob_path(blobs_dir, sha)
-    if not path.exists():
+    from . import blobstore
+
+    try:
+        return blobstore.open_store(blobs_dir).get(sha)
+    except blobstore.BlobError:
         raise StorageError("blob %s 不见了，试试 nest fsck" % sha[:12])
-    return path.read_bytes()
 
 
 def store_blob(conn: sqlite3.Connection, blobs_dir: Path, data: bytes) -> str:
@@ -118,11 +115,13 @@ def commit_blob(
 ) -> dict:
     """在已经上传好的 blob 上建一个版本（同步用，避免重复传内容）。"""
 
+    from . import blobstore
+
     path = normalize_path(path)
-    target = blob_path(blobs_dir, sha)
-    if not target.exists():
+    store = blobstore.open_store(blobs_dir)
+    if not store.has(sha):
         raise StorageError("服务端还没有这个 blob：%s" % sha[:12])
-    result = _write_version(conn, user_id, path, sha, target.stat().st_size, note)
+    result = _write_version(conn, user_id, path, sha, store.size(sha), note)
     _index(conn, user_id, path, read_blob(blobs_dir, sha))
     return result
 
@@ -321,10 +320,29 @@ def gc(conn: sqlite3.Connection, blobs_dir: Path, dry_run: bool = True) -> list:
         row["sha"]
         for row in conn.execute("SELECT DISTINCT sha FROM versions").fetchall()
     }
+    from . import blobstore
+
     removed = []
+    store = blobstore.open_store(blobs_dir)
+    if isinstance(store, blobstore.PackedBlobs):
+        for sha in store.list():
+            if sha in used:
+                continue
+            removed.append(sha)
+            if not dry_run:
+                store.delete(sha)
+    else:
+        _collect_local(blobs_dir, used, removed, dry_run)
+    if not dry_run:
+        with conn:
+            conn.execute("DELETE FROM blobs WHERE sha NOT IN (SELECT DISTINCT sha FROM versions)")
+    return removed
+
+
+def _collect_local(blobs_dir: Path, used: set, removed: list, dry_run: bool) -> None:
     root = Path(blobs_dir)
     if not root.exists():
-        return removed
+        return
     for prefix in sorted(root.iterdir()):
         if not prefix.is_dir():
             continue
@@ -337,7 +355,3 @@ def gc(conn: sqlite3.Connection, blobs_dir: Path, dry_run: bool = True) -> list:
                 removed.append(blob.name)
                 if not dry_run:
                     blob.unlink(missing_ok=True)
-    if not dry_run:
-        with conn:
-            conn.execute("DELETE FROM blobs WHERE sha NOT IN (SELECT DISTINCT sha FROM versions)")
-    return removed

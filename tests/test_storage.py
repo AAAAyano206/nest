@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from nest import auth, db, storage
@@ -66,6 +68,9 @@ def test_list_and_delete(env):
     assert [row["path"] for row in storage.list_files(conn, user_id)] == ["b.txt"]
 
 
+@pytest.mark.skipif(
+    os.environ.get("NEST_BLOB_BACKEND") == "packed", reason="packed 下没有单文件孤儿可造"
+)
 def test_gc_removes_orphans(env):
     conn, config, user_id = env
     keep = storage.put_file(conn, config.blobs_dir, user_id, "keep.txt", b"keep")
@@ -82,6 +87,9 @@ def test_gc_removes_orphans(env):
     assert storage.blob_path(config.blobs_dir, keep["sha"]).exists()
 
 
+@pytest.mark.skipif(
+    os.environ.get("NEST_BLOB_BACKEND") == "packed", reason="packed 后端没有单文件可删"
+)
 def test_missing_blob_reported(env):
     conn, config, user_id = env
     storage.put_file(conn, config.blobs_dir, user_id, "a.txt", b"data")

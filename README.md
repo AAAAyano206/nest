@@ -104,6 +104,29 @@ nest search 冲突                # 按内容搜（文本文件会自动建索�
 - 本地删掉的文件默认**不会**删远端；确定要删加 `--delete`。
 - 远端删掉的、本地没改过的文件，会被同步删除。
 
+## 存储后端
+
+默认 SQLite + 每 blob 一个小文件；两个维度都能换：
+
+| 维度 | 选项 | 怎么开 |
+| --- | --- | --- |
+| 元数据 | SQLite（默认）/ PostgreSQL | `NEST_PG_DSN=postgresql://…` + `nest.pgdb` |
+| blob | local（默认）/ packed | `NEST_BLOB_BACKEND=packed` |
+
+Postgres 后端目前覆盖「写文件 / 读文件 / 列文件 / 变更日志」这几条主路径（`nest/pgdb.py`），
+搜索、队列、分享仍走 SQLite；packed 把所有 blob 追加进一个 `blobs.pack`，偏移量记在 SQLite 索引里，
+文件很多、不想占 inode 时用。
+
+本机基准（200 个 2 KB 文件，blob 各存一份元数据）：
+
+| 后端 | 写 p50 | 写 p95 | 读 p50 | 读 p95 |
+| --- | --- | --- | --- | --- |
+| SQLite | 0.30 ms | 0.37 ms | 0.01 ms | 0.01 ms |
+| PostgreSQL | 0.41 ms | 0.47 ms | 0.03 ms | 0.04 ms |
+
+blob 后端（300 个 1 KB 内容、去重后 100 个 blob）：local 写 0.01 ms / 读 0.02 ms、100 个文件；
+packed 写 0.23 ms / 读 0.22 ms、4 个文件。细节和复现命令见 `docs/bench.md`。
+
 ## 多租户与权限
 
 资源仍记在创建者名下，租户通过成员表把一组人聚在一起：读的时候按成员集合聚合，写的时候看角色。
