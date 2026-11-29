@@ -97,3 +97,31 @@ def test_missing_blob_reported(env):
     storage.blob_path(config.blobs_dir, version["sha"]).unlink()
     with pytest.raises(storage.StorageError, match="不见了"):
         storage.read_blob(config.blobs_dir, version["sha"])
+
+
+def test_concurrent_blob_put_same_content(config):
+    """两个线程同时写同一 blob 不能一个成功一个 FileNotFoundError。"""
+
+    import threading
+
+    from nest import blobstore
+
+    blobstore.reset_cache()
+    store = blobstore.open_store(config.blobs_dir)
+    data = "并发写入".encode("utf-8")
+    sha = __import__("hashlib").sha256(data).hexdigest()
+    errors = []
+
+    def worker():
+        try:
+            store.put(sha, data)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert store.get(sha) == data

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 import sqlite3
 import threading
 from pathlib import Path
@@ -41,12 +42,24 @@ class LocalBlobs:
         if target.exists():
             return
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(".tmp-%d" % os.getpid())
-        with open(tmp, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, target)
+        # 同一进程多线程写同一 blob 时不能用固定临时名，否则 os.replace 会踩空
+        tmp = target.with_name("%s.tmp-%d-%s" % (target.name, os.getpid(), uuid.uuid4().hex[:8]))
+        try:
+            with open(tmp, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, target)
+        except FileNotFoundError:
+            # 另一个线程已经把它放进去了，内容相同，忽略
+            if not target.exists():
+                raise
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
     def get(self, sha: str) -> bytes:
         target = self.path_for(sha)
