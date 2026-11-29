@@ -140,3 +140,31 @@ def test_outsider_cannot_use_tenant_header(app, config, account):
     response = call(app, "GET", "/api/v1/files", bob["token"], headers={"x-nest-tenant": "lab"})
     assert response.status == 403
     assert payload_of(response)["error"]["code"] == "tenant_denied"
+
+
+def test_personal_tenant_survives_concurrent_creation(config, account):
+    """并发首连时不能因为 UNIQUE slug 冲突报 500。"""
+
+    import threading
+    import sqlite3
+
+    from nest import auth, db, tenants
+
+    errors = []
+
+    def worker():
+        conn = db.open_db(config.home)
+        try:
+            user = auth.find_user(conn, account["username"])
+            tenants.personal(conn, user)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []

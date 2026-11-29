@@ -1,0 +1,12 @@
+nest 已经部署。
+
+  1. 端口转发：
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "nest.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+
+  2. 打开 http://127.0.0.1:{{ .Values.service.port }}/ 注册第一个用户（会自动成为 admin）。
+
+  3. 数据在 PVC {{ include "nest.fullname" . }}-data 里（NEST_HOME=/data）。
+{{- if .Values.autoscaling.enabled }}
+
+注意：HPA 会扩到多个副本，但 SQLite 只能单写；多副本请用 NEST_PG_DSN 接 PostgreSQL。
+{{- end }}

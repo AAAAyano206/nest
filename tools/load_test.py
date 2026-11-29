@@ -36,6 +36,9 @@ def main() -> int:
     parser.add_argument("--clients", type=int, default=8)
     parser.add_argument("--ops", type=int, default=40, help="每个客户端做多少次操作")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--max-p95", type=float, default=0.0,
+                        help="任一类操作的 p95 超过这个毫秒数就退出 1（CI 门槛）")
+    parser.add_argument("--max-errors", type=int, default=0)
     args = parser.parse_args()
 
     home = Path(tempfile.mkdtemp(prefix="nest-load-"))
@@ -94,6 +97,16 @@ def main() -> int:
                 for kind, values in latencies.items()
             },
         }
+        failed = False
+        if report["errors"] > args.max_errors:
+            print("失败 %d 次 > 允许 %d" % (report["errors"], args.max_errors), file=sys.stderr)
+            failed = True
+        if args.max_p95:
+            for kind, row in report["latency_ms"].items():
+                if row["p95"] > args.max_p95:
+                    print("%s p95 %.1f ms > 门槛 %.1f ms" % (kind, row["p95"], args.max_p95),
+                          file=sys.stderr)
+                    failed = True
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
@@ -103,7 +116,7 @@ def main() -> int:
             for kind in ("upload", "download", "search"):
                 row = report["latency_ms"][kind]
                 print("%-9s p50 %6.1f ms   p95 %6.1f ms" % (kind, row["p50"], row["p95"]))
-        return 0
+        return 1 if failed else 0
     finally:
         shutil.rmtree(home, ignore_errors=True)
 

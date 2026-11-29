@@ -1,0 +1,59 @@
+image:
+  repository: ghcr.io/aaaaayano206/nest
+  tag: "0.11.0"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+service:
+  type: ClusterIP
+  port: 8780
+  grpcPort: 8791
+
+persistence:
+  enabled: true
+  size: 10Gi
+  storageClassName: ""
+  accessMode: ReadWriteOnce
+
+nest:
+  rateLimit: "600/60"
+  logLevel: info
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+probes:
+  liveness:
+    path: /api/v1/health
+    initialDelaySeconds: 10
+    periodSeconds: 30
+  readiness:
+    path: /api/v1/health
+    initialDelaySeconds: 3
+    periodSeconds: 10
+
+ingress:
+  enabled: false
+  className: ""
+  host: nest.local
+  annotations: {}
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 70
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  runAsNonRoot: true
+  runAsUser: 10001
+  capabilities:
+    drop: ["ALL"]

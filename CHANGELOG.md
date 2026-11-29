@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.11.0 — 2026-11-29
+
+部署与压测门槛。
+
+- `deploy/helm/nest`：Helm chart（Deployment / PVC / Service / 可选 Ingress / HPA / 探针）
+- `docs/deploy.md`：镜像构建、helm 安装、values 说明、升级回滚、备份、多副本与 PostgreSQL
+- `tools/load_test.py` 支持 `--max-p95` / `--max-errors`，超过门槛退出 1
+- CI 新增 `load` workflow：8 并发 × 40 次操作，p95 > 300 ms 视为失败
+- 修复：并发首连时 `tenants.personal` 的 UNIQUE slug 竞争（压测暴露的 500）
+
 ## v0.10.0 — 2026-11-29
 
 稳定性与 gRPC。

@@ -86,16 +86,23 @@ def personal(conn: sqlite3.Connection, user: sqlite3.Row) -> sqlite3.Row:
     slug = _slugify(user["username"], "user-%d" % user["id"])
     if conn.execute("SELECT 1 FROM tenants WHERE slug = ?", (slug,)).fetchone():
         slug = "%s-%d" % (slug, user["id"])
-    with conn:
-        cursor = conn.execute(
-            "INSERT INTO tenants (slug, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)",
-            (slug, user["username"], user["id"], db.now()),
-        )
-        conn.execute(
-            "INSERT INTO tenant_members (tenant_id, user_id, role, created_at) "
-            "VALUES (?, ?, 'owner', ?)",
-            (cursor.lastrowid, user["id"], db.now()),
-        )
+    try:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO tenants (slug, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)",
+                (slug, user["username"], user["id"], db.now()),
+            )
+            conn.execute(
+                "INSERT INTO tenant_members (tenant_id, user_id, role, created_at) "
+                "VALUES (?, ?, 'owner', ?)",
+                (cursor.lastrowid, user["id"], db.now()),
+            )
+    except sqlite3.IntegrityError:
+        # 并发首连：另一个请求已经建好了，直接读回来
+        row = conn.execute("SELECT * FROM tenants WHERE owner_user_id = ?", (user["id"],)).fetchone()
+        if row:
+            return row
+        raise
     return conn.execute("SELECT * FROM tenants WHERE slug = ?", (slug,)).fetchone()
 
 
