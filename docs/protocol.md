@@ -119,11 +119,23 @@
 `text/event-stream`：每条变更一行 `id: <seq>` + `data: <JSON>`，没有新变更时每 2 秒发一次 `: ping`。
 token 可以用 `Authorization` 头，也可以放在 `?token=`（浏览器 EventSource 用得上）。
 
+### GET /search?q=<词>&limit=20
+
+按文件内容搜索，返回：
+
+```json
+{"query": "同步", "count": 1,
+ "results": [{"path": "docs/nest.md", "score": 0.57, "size": 4297, "snippet": "…"}]}
+```
+
+只索引文本文件（后缀白名单或能按 UTF-8 解码且小于 2MB），二进制自动跳过。
+
 ### GET /stats
 
 ```json
 {"files": 12, "versions": 30, "blobs": 18, "blob_bytes": 4096,
- "logical_bytes": 8192, "saved_bytes": 4096, "users": 2, "schema": 1}
+ "logical_bytes": 8192, "saved_bytes": 4096, "users": 2, "schema": 3,
+ "search": {"documents": 4, "bytes": 13478, "mode": "fts"}}
 ```
 
 ## 约定
@@ -131,4 +143,4 @@ token 可以用 `Authorization` 头，也可以放在 `?token=`（浏览器 Even
 - 路径是相对路径，禁止 `..`、绝对路径与控制字符，最长 1024。
 - 版本号是随机 hex，客户端可以只传前缀。
 - 错误一律走上面的 JSON 结构；`204` 没有响应体。
-- 服务端不保存请求体之外的任何客户端状态（同步要等 M2）。
+- 服务端不保存请求体之外的任何客户端状态；同步状态存在客户端 `~/.nest/sync.json`。

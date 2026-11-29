@@ -103,7 +103,9 @@ def put_file(
 ) -> dict:
     path = normalize_path(path)
     sha = store_blob(conn, blobs_dir, data)
-    return _write_version(conn, user_id, path, sha, len(data), note)
+    result = _write_version(conn, user_id, path, sha, len(data), note)
+    _index(conn, user_id, path, data)
+    return result
 
 
 def commit_blob(
@@ -120,7 +122,20 @@ def commit_blob(
     target = blob_path(blobs_dir, sha)
     if not target.exists():
         raise StorageError("服务端还没有这个 blob：%s" % sha[:12])
-    return _write_version(conn, user_id, path, sha, target.stat().st_size, note)
+    result = _write_version(conn, user_id, path, sha, target.stat().st_size, note)
+    _index(conn, user_id, path, read_blob(blobs_dir, sha))
+    return result
+
+
+def _index(conn: sqlite3.Connection, user_id: int, path: str, data: bytes) -> None:
+    """顺手把文本内容加进检索索引；索引坏了也不该让写入失败。"""
+
+    from . import search
+
+    try:
+        search.index_file(conn, user_id, path, data)
+    except sqlite3.Error:
+        pass
 
 
 def _write_version(
@@ -228,6 +243,9 @@ def delete_file(conn: sqlite3.Connection, user_id: int, path: str) -> bool:
     file_row = get_file(conn, user_id, path)
     if file_row is None:
         return False
+    from . import search
+
+    search.remove(conn, user_id, file_row["path"])
     with conn:
         conn.execute("DELETE FROM files WHERE id = ?", (file_row["id"],))
         conn.execute(

@@ -126,4 +126,4 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nest 0.2.0" in capsys.readouterr().out
+    assert "nest 0.3.0" in capsys.readouterr().out

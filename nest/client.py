@@ -107,6 +107,13 @@ class NestClient:
     def stats(self):
         return self.request("GET", "/api/v1/stats")
 
+    def search(self, query: str, limit: int = 20):
+        from urllib.parse import quote
+
+        return self.request(
+            "GET", "/api/v1/search?q=%s&limit=%d" % (quote(query, safe=""), int(limit))
+        )
+
     def changes(self, since: int = 0, limit: int = 500):
         return self.request("GET", "/api/v1/changes?since=%d&limit=%d" % (since, limit))
 

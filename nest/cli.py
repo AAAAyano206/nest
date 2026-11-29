@@ -190,6 +190,22 @@ def cmd_ls(args) -> int:
     return 0
 
 
+def cmd_search(args) -> int:
+    payload = _client(args).search(args.query, args.limit)
+    results = payload.get("results") or []
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if not results:
+        print("没有搜到「%s」" % args.query)
+        return 0
+    for row in results:
+        print(row["path"])
+        print("    %s" % row["snippet"])
+    print("共 %d 个结果" % len(results))
+    return 0
+
+
 def cmd_get(args) -> int:
     data = _client(args).download(args.path, version=args.version)
     if args.output == "-":
@@ -402,6 +418,11 @@ def build_parser() -> argparse.ArgumentParser:
     upload.set_defaults(func=cmd_upload)
 
     sub.add_parser("ls", parents=[output], help="列出文件").set_defaults(func=cmd_ls)
+
+    search_parser = sub.add_parser("search", parents=[output], help="按内容搜文件")
+    search_parser.add_argument("query", help="搜索词")
+    search_parser.add_argument("-n", "--limit", type=int, default=20, help="最多返回多少条")
+    search_parser.set_defaults(func=cmd_search)
 
     get = sub.add_parser("get", parents=[output], help="下载文件")
     get.add_argument("path")

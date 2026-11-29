@@ -26,6 +26,7 @@
 | 协议 | 手写 HTTP/1.1 + JSON API，`docs/protocol.md` 是唯一契约 |
 | 同步 | `nest sync` 增量推拉一个目录；只传服务端缺的 blob；冲突时本地留 `.conflict-<主机>-<时间>` 副本 |
 | 事件流 | `GET /api/v1/events`（SSE）+ `nest watch`，改动实时可见 |
+| 内容检索 | 文本文件入库时建索引，`nest search 关键词` 按内容找文件；英文按词、中文按二字组 |
 | 单测 | 纯标准库 + pytest，不依赖外部服务 |
 
 ## 架构
@@ -88,6 +89,7 @@ nest sync ~/notes --dry-run    # 先看看会做什么
 nest sync ~/notes              # 只传服务端没有的 blob，再建版本
 nest changes                   # 看服务器上的变更日志
 nest watch                     # 盯着事件流（SSE），Ctrl-C 退出
+nest search 冲突                # 按内容搜（文本文件会自动建索引）
 ```
 
 - 状态在 `~/.nest/sync.json`（`--state` 可改），记着最后同步到的 `seq`。
@@ -111,6 +113,7 @@ nest watch                     # 盯着事件流（SSE），Ctrl-C 退出
 | `nest stats` / `status` | 服务端统计 / 连通性与登录态 |
 | `nest sync <目录> [--dry-run] [--delete]` | 增量同步一个目录 |
 | `nest changes [--since]` / `watch` | 看变更日志 / 盯事件流 |
+| `nest search <词> [-n]` | 按文件内容搜索（中文二字词也可以） |
 | `nest migrate` / `gc [--apply]` | 迁移 schema / 清理孤儿 blob |
 | `nest passwd <名字>` | 改口令 |
 

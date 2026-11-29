@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, auth, db, storage
+from . import __version__, auth, db, search, storage
 from .config import MAX_BODY, Config
 
 
@@ -205,7 +205,21 @@ def stats(conn, request: Request) -> Response:
     payload = storage.stats(conn, request.app_blobs)
     payload["users"] = auth.user_count(conn)
     payload["schema"] = db.current_version(conn)
+    payload["search"] = search.stats(conn, request.user["id"])
     return json_response(payload)
+
+
+@route("GET", r"^/api/v1/search$")
+def search_files(conn, request: Request) -> Response:
+    query = request.query.get("q", [""])[0].strip()
+    if not query:
+        raise ApiError(400, "bad_query", "缺少 q 参数")
+    try:
+        limit = int(request.query.get("limit", ["20"])[0] or 20)
+    except ValueError:
+        raise ApiError(400, "bad_query", "limit 要是整数")
+    results = search.search(conn, request.user["id"], query, limit)
+    return json_response({"query": query, "count": len(results), "results": results})
 
 
 @route("POST", r"^/api/v1/files/(?P<path>.+)/commit$")
