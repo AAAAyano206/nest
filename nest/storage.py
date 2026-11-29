@@ -142,33 +142,40 @@ def _write_version(
 ) -> dict:
     stamp = now()
     version_id = uuid.uuid4().hex
-    with conn:
-        row = conn.execute(
-            "SELECT * FROM files WHERE user_id = ? AND path = ?", (user_id, path)
-        ).fetchone()
-        if row is None:
-            cursor = conn.execute(
-                "INSERT INTO files (user_id, path, current_version, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (user_id, path, version_id, stamp, stamp),
-            )
-            file_id = cursor.lastrowid
-        else:
-            file_id = row["id"]
-            conn.execute(
-                "UPDATE files SET current_version = ?, updated_at = ? WHERE id = ?",
-                (version_id, stamp, file_id),
-            )
-        conn.execute(
-            "INSERT INTO versions (id, file_id, sha, size, note, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (version_id, file_id, sha, size, note, stamp),
-        )
-        conn.execute(
-            "INSERT INTO changes (user_id, path, op, version_id, sha, size, created_at) "
-            "VALUES (?, ?, 'put', ?, ?, ?, ?)",
-            (user_id, path, version_id, sha, size, stamp),
-        )
+    for attempt in (0, 1):
+        try:
+            with conn:
+                row = conn.execute(
+                    "SELECT * FROM files WHERE user_id = ? AND path = ?", (user_id, path)
+                ).fetchone()
+                if row is None:
+                    cursor = conn.execute(
+                        "INSERT INTO files (user_id, path, current_version, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (user_id, path, version_id, stamp, stamp),
+                    )
+                    file_id = cursor.lastrowid
+                else:
+                    file_id = row["id"]
+                    conn.execute(
+                        "UPDATE files SET current_version = ?, updated_at = ? WHERE id = ?",
+                        (version_id, stamp, file_id),
+                    )
+                conn.execute(
+                    "INSERT INTO versions (id, file_id, sha, size, note, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (version_id, file_id, sha, size, note, stamp),
+                )
+                conn.execute(
+                    "INSERT INTO changes (user_id, path, op, version_id, sha, size, created_at) "
+                    "VALUES (?, ?, 'put', ?, ?, ?, ?)",
+                    (user_id, path, version_id, sha, size, stamp),
+                )
+            break
+        except sqlite3.IntegrityError:
+            # 并发首写同一路径：另一个请求刚插入了 files 行，重试时会走 UPDATE 分支
+            if attempt:
+                raise
     return {"path": path, "sha": sha, "size": size, "version": version_id, "created_at": stamp}
 
 

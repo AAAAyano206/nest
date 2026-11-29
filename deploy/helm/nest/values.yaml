@@ -1,6 +1,6 @@
 image:
   repository: ghcr.io/aaaaayano206/nest
-  tag: "0.11.0"
+  tag: "1.0.0"
   pullPolicy: IfNotPresent
 
 replicaCount: 1

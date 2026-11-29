@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0 — 2026-11-29
+
+第一个稳定版：把「能跑」推进到「坏了自己能说清楚」。
+
+- `tools/chaos.py`：四个故障演练（kill / corrupt / missing / race），CI 里跑
+- `docs/report.md`：基准 + 演练结果 + 已知限制
+- CI 新增 `chaos` workflow
+- 修复：并发首写同一路径的 `files` UNIQUE 竞争；并发写同一 blob 的临时文件名冲突
+- Helm chart 版本对齐 1.0.0
+
 ## v0.11.0 — 2026-11-29
 
 部署与压测门槛。

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nest"
-version = "0.11.0"
+version = "1.0.0"
 description = "个人数据中枢：认证、内容寻址存储、同步、搜索、任务与 Web 控制台"
 readme = "README.md"
 requires-python = ">=3.9"
