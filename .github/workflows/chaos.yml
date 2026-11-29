@@ -17,3 +17,5 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Fault drills
         run: python tools/chaos.py --json
+      - name: Migration rollback drill
+        run: python tools/migrate_rollback.py --json

@@ -3,18 +3,27 @@
 - `local`：每个 blob 一个文件，按 sha 分两级目录（默认）
 - `packed`：所有 blob 追加进一个 `blobs.pack`，偏移量记在 SQLite 索引里，
   适合文件很多、想少占 inode 的场景
+- `s3`：丢进 S3 / S3 兼容对象存储（MinIO、Ceph、R2、AWS），配置见
+  `s3_config_from_env`
 
-用 `NEST_BLOB_BACKEND` 选择，`file` 与 `s3` 留给后续。
+用 `NEST_BLOB_BACKEND` 选择。
 """
 
 from __future__ import annotations
 
+import html
 import os
-import uuid
+import re
 import sqlite3
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 from pathlib import Path
 from typing import List, Optional
+
+from . import s3sign
 
 INDEX_NAME = "blobs.pack.db"
 PACK_NAME = "blobs.pack"
@@ -187,6 +196,164 @@ class PackedBlobs:
             conn.close()
 
 
+class S3Blobs:
+    """S3 / S3 兼容对象存储（MinIO、Ceph、R2、AWS）。
+
+    只做「一小块」：按 sha 命名的对象、HEAD 判存在、ListObjectsV2 枚举。
+    配置走环境变量，见 `s3_config_from_env`。
+    """
+
+    kind = "s3"
+
+    def __init__(
+        self,
+        endpoint: str,
+        bucket: str,
+        access_key: str,
+        secret_key: str,
+        region: str = "us-east-1",
+        prefix: str = "",
+        timeout: float = 30.0,
+    ):
+        if not endpoint or not bucket:
+            raise BlobError("S3 后端需要 NEST_S3_ENDPOINT 与 NEST_S3_BUCKET")
+        parsed = urllib.parse.urlparse(endpoint.rstrip("/"))
+        if not parsed.scheme or not parsed.netloc:
+            raise BlobError("NEST_S3_ENDPOINT 要写成 http://host:port")
+        self.endpoint = "%s://%s" % (parsed.scheme, parsed.netloc)
+        self.host = parsed.netloc
+        self.bucket = bucket.strip("/")
+        self.access_key = access_key
+        self.secret_key = secret_key
+        self.region = region or "us-east-1"
+        self.prefix = prefix.strip("/")
+        self.timeout = timeout
+
+    # -- 基础 ---------------------------------------------------------
+    def _key(self, sha: str) -> str:
+        return "%s/%s" % (self.prefix, sha) if self.prefix else sha
+
+    def _path(self, key: str = "") -> str:
+        parts = ["", self.bucket]
+        if key:
+            parts.append(key)
+        return "/".join(parts) if key else "/%s" % self.bucket
+
+    def _request(self, method: str, key: str = "", query=None, body: bytes = b"", headers=None):
+        path = self._path(key)
+        url = self.endpoint + urllib.parse.quote(path, safe="/-_.~")
+        if query:
+            url += "?" + s3sign.canonical_query(query)
+        signed = s3sign.sign(
+            method,
+            self.host,
+            path,
+            payload=body,
+            access_key=self.access_key,
+            secret_key=self.secret_key,
+            region=self.region,
+            query=query,
+            headers=headers,
+        )
+        req = urllib.request.Request(url, data=body if method.upper() in ("PUT", "POST") else None, method=method.upper())
+        for name, value in signed.items():
+            req.add_header(name, value)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            payload = exc.read()
+            return exc.code, payload
+        except (urllib.error.URLError, OSError) as exc:
+            raise BlobError("连不上 S3：%s" % exc)
+
+    # -- 接口 ---------------------------------------------------------
+    def has(self, sha: str) -> bool:
+        status, _ = self._request("HEAD", self._key(sha))
+        if status == 404:
+            return False
+        if status >= 300:
+            raise BlobError("S3 HEAD 失败：HTTP %d" % status)
+        return True
+
+    def put(self, sha: str, data: bytes) -> None:
+        status, body = self._request("PUT", self._key(sha), body=data)
+        if status >= 300:
+            raise BlobError("S3 PUT 失败：HTTP %d %s" % (status, body[:120].decode("utf-8", "replace")))
+
+    def get(self, sha: str) -> bytes:
+        status, body = self._request("GET", self._key(sha))
+        if status == 404:
+            raise BlobError("blob 不存在：%s" % sha)
+        if status >= 300:
+            raise BlobError("S3 GET 失败：HTTP %d" % status)
+        return body
+
+    def size(self, sha: str) -> int:
+        status, _ = self._request("HEAD", self._key(sha))
+        if status == 404:
+            raise BlobError("blob 不存在：%s" % sha)
+        if status >= 300:
+            raise BlobError("S3 HEAD 失败：HTTP %d" % status)
+        # 简单起见再取一次内容长度；head 的 Content-Length 也可以，但 mock 里不一定给
+        return len(self.get(sha))
+
+    def delete(self, sha: str) -> bool:
+        existed = self.has(sha)
+        status, _ = self._request("DELETE", self._key(sha))
+        if status >= 300:
+            raise BlobError("S3 DELETE 失败：HTTP %d" % status)
+        return existed
+
+    def _list_page(self, token: str = ""):
+        query = [("list-type", "2")]
+        if self.prefix:
+            query.append(("prefix", self.prefix + "/"))
+        if token:
+            query.append(("continuation-token", token))
+        status, body = self._request("GET", "", query=query)
+        if status >= 300:
+            raise BlobError("S3 LIST 失败：HTTP %d" % status)
+        keys = re.findall(r"<Key>(.*?)</Key>", body.decode("utf-8", "replace"))
+        sizes = re.findall(r"<Size>(\d+)</Size>", body.decode("utf-8", "replace"))
+        token_match = re.search(r"<NextContinuationToken>(.*?)</NextContinuationToken>", body.decode("utf-8", "replace"))
+        next_token = token_match.group(1) if token_match else ""
+        return keys, [int(value) for value in sizes], next_token
+
+    def list(self) -> List[str]:
+        names: List[str] = []
+        token = ""
+        while True:
+            keys, _sizes, token = self._list_page(token)
+            names.extend(html.unescape(key).split("/")[-1] for key in keys)
+            if not token:
+                break
+        return names
+
+    def stats(self) -> dict:
+        blobs = 0
+        total = 0
+        token = ""
+        while True:
+            keys, sizes, token = self._list_page(token)
+            blobs += len(keys)
+            total += sum(sizes)
+            if not token:
+                break
+        return {"backend": self.kind, "blobs": blobs, "bytes": total}
+
+
+def s3_config_from_env() -> dict:
+    return {
+        "endpoint": os.environ.get("NEST_S3_ENDPOINT", ""),
+        "bucket": os.environ.get("NEST_S3_BUCKET", ""),
+        "access_key": os.environ.get("NEST_S3_ACCESS_KEY", ""),
+        "secret_key": os.environ.get("NEST_S3_SECRET_KEY", ""),
+        "region": os.environ.get("NEST_S3_REGION", "us-east-1"),
+        "prefix": os.environ.get("NEST_S3_PREFIX", ""),
+    }
+
+
 _STORES: dict = {}
 _STORES_LOCK = threading.Lock()
 
@@ -195,12 +362,17 @@ def open_store(root: Path, kind: str = "") -> object:
     """按环境变量选择后端；同一个目录复用实例（packed 需要共享锁）。"""
 
     kind = (kind or os.environ.get("NEST_BLOB_BACKEND") or "local").strip().lower()
-    if kind not in ("local", "packed"):
-        raise BlobError("未知的 blob 后端：%s（可选 local / packed）" % kind)
+    if kind not in ("local", "packed", "s3"):
+        raise BlobError("未知的 blob 后端：%s（可选 local / packed / s3）" % kind)
     key = (str(Path(root).resolve()), kind)
     with _STORES_LOCK:
         if key not in _STORES:
-            _STORES[key] = LocalBlobs(root) if kind == "local" else PackedBlobs(root)
+            if kind == "local":
+                _STORES[key] = LocalBlobs(root)
+            elif kind == "packed":
+                _STORES[key] = PackedBlobs(root)
+            else:
+                _STORES[key] = S3Blobs(**s3_config_from_env())
         return _STORES[key]
 
 

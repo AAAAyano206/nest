@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.1.0 — 2026-11-29
+
+S3 blob 后端与迁移回滚演练。
+
+- 新增 `s3` blob 后端（`nest/blobstore.py` 的 `S3Blobs`）：按 sha 命名对象、HEAD 判存在、
+  ListObjectsV2 枚举；自带 SigV4（`nest/s3sign.py`），不依赖 boto3
+- 新增 `tools/s3_mock.py`：本地 S3 兼容 mock，测试与演示用
+- 新增 `tools/migrate_rollback.py`：v1 旧库 → 升级 → 备份回滚 → 再升级的完整演练，接入 CI
+- 修复 `S3Blobs.size` 在 mock 不返回 Content-Length 时的取值方式
+
+
 ## v1.0.0 — 2026-11-29
 
 第一个稳定版：把「能跑」推进到「坏了自己能说清楚」。

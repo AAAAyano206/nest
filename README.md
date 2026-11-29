@@ -139,7 +139,7 @@ nest grpc --port 8791
 | 维度 | 选项 | 怎么开 |
 | --- | --- | --- |
 | 元数据 | SQLite（默认）/ PostgreSQL | `NEST_PG_DSN=postgresql://…` + `nest.pgdb` |
-| blob | local（默认）/ packed | `NEST_BLOB_BACKEND=packed` |
+| blob | local（默认）/ packed / S3 兼容对象存储 | `NEST_BLOB_BACKEND=packed` 或 `NEST_BLOB_BACKEND=s3` + 下面四个变量 |
 
 Postgres 后端目前覆盖「写文件 / 读文件 / 列文件 / 变更日志」这几条主路径（`nest/pgdb.py`），
 搜索、队列、分享仍走 SQLite；packed 把所有 blob 追加进一个 `blobs.pack`，偏移量记在 SQLite 索引里，
@@ -154,6 +154,31 @@ Postgres 后端目前覆盖「写文件 / 读文件 / 列文件 / 变更日志�
 
 blob 后端（300 个 1 KB 内容、去重后 100 个 blob）：local 写 0.01 ms / 读 0.02 ms、100 个文件；
 packed 写 0.23 ms / 读 0.22 ms、4 个文件。细节和复现命令见 `docs/bench.md`。
+
+### S3 兼容对象存储
+
+```bash
+export NEST_BLOB_BACKEND=s3
+export NEST_S3_ENDPOINT=http://127.0.0.1:9000   # MinIO / Ceph / R2 / AWS
+export NEST_S3_BUCKET=nest-blobs
+export NEST_S3_ACCESS_KEY=...
+export NEST_S3_SECRET_KEY=...
+export NEST_S3_REGION=us-east-1                 # 可选
+export NEST_S3_PREFIX=nest/                     # 可选，多环境隔离用
+nest serve
+```
+
+签名是自带的 SigV4 实现（`nest/s3sign.py`），不需要 boto3。没有 MinIO 时可以用
+`python tools/s3_mock.py --port 9010 --root /tmp/s3-mock` 起一个本地兼容服务来试：
+
+```bash
+NEST_BLOB_BACKEND=s3 NEST_S3_ENDPOINT=http://127.0.0.1:9010 \
+NEST_S3_BUCKET=nest NEST_S3_ACCESS_KEY=test NEST_S3_SECRET_KEY=test \
+  .venv/bin/nest --home /tmp/nest-s3 upload README.md docs/readme.md
+```
+
+注意：S3 模式下 `nest backup` 只打包元数据库和本地 blobs 目录，对象存储里的内容由对象存储自己保证；
+跨桶迁移用 `rclone`/`mc mirror` 更合适。
 
 ## 多租户与权限
 
