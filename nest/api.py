@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, auth, db, jobs, search, storage, web
+from . import __version__, auth, db, jobs, ops, search, storage, web
 from .config import MAX_BODY, Config
 
 
@@ -39,6 +39,7 @@ class Request:
     params: Dict[str, str] = field(default_factory=dict)
     token: str = ""
     user: Optional[sqlite3.Row] = None
+    app_config: Optional[Config] = None
 
 
 @dataclass
@@ -107,6 +108,17 @@ def service_worker(conn, request: Request) -> Response:
 @route("GET", r"^/icon.svg$", auth_required=False)
 def icon(conn, request: Request) -> Response:
     return Response(body=web.ICON.encode("utf-8"), content_type="image/svg+xml; charset=utf-8")
+
+
+@route("GET", r"^/metrics$", auth_required=False)
+def metrics(conn, request: Request) -> Response:
+    return Response(body=ops.metrics_text(conn, request.app_config).encode("utf-8"),
+                    content_type="text/plain; version=0.0.4; charset=utf-8")
+
+
+@route("GET", r"^/api/v1/diag$")
+def diag(conn, request: Request) -> Response:
+    return json_response(ops.diag(conn, request.app_config))
 
 
 @route("GET", r"^/api/v1/health$", auth_required=False)
@@ -397,6 +409,7 @@ class App:
                         raise ApiError(401, "unauthorized", "需要一个有效的 token")
                     request.user = user
                 request.app_blobs = self.blobs  # type: ignore[attr-defined]
+                request.app_config = self.config  # type: ignore[attr-defined]
                 response = handler(conn, request)
             finally:
                 conn.close()
@@ -414,6 +427,7 @@ class App:
     def handle(self, method: str, target: str, headers: Dict[str, str], body: bytes) -> Response:
         started = time.time()
         response = self.dispatch(method, target, headers, body)
+        ops.record_request(method.upper(), response.status)
         elapsed = (time.time() - started) * 1000
         print(
             "%s %s -> %d (%.1f ms)" % (method.upper(), target, response.status, elapsed),

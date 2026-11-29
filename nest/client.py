@@ -117,6 +117,16 @@ class NestClient:
     def changes(self, since: int = 0, limit: int = 500):
         return self.request("GET", "/api/v1/changes?since=%d&limit=%d" % (since, limit))
 
+    def diag(self):
+        return self.request("GET", "/api/v1/diag")
+
+    def metrics(self) -> str:
+        import urllib.request
+
+        url = self.base_url.rstrip("/") + "/metrics"
+        with urllib.request.urlopen(url, timeout=self.timeout) as response:
+            return response.read().decode("utf-8", "replace")
+
     def job(self, job_id: str):
         return self.request("GET", "/api/v1/jobs/" + job_id)
 

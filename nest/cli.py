@@ -49,6 +49,12 @@ def _token(args) -> str:
     return ""
 
 
+def _local_config(args):
+    from .config import load_config
+
+    return load_config(getattr(args, "home", "") or "").ensure()
+
+
 def _client(args) -> NestClient:
     token = _token(args)
     if not token:
@@ -293,6 +299,86 @@ def cmd_jobs(args) -> int:
     return 0
 
 
+def cmd_metrics(args) -> int:
+    print(_client(args).metrics(), end="")
+    return 0
+
+
+def cmd_diag(args) -> int:
+    data = _client(args).diag()
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+    free = data["disk"]["free"]
+    print("版本     %s（schema v%s）" % (data["version"], data["schema"]))
+    print("数据目录 %s" % data["home"])
+    print("库大小   %s（WAL %s）" % (human_size(data["db_bytes"]), human_size(data["wal_bytes"])))
+    print("blob     %d 个 / %s" % (data["stats"]["blobs"], human_size(data["blob_dir_bytes"])))
+    print("文件     %d 个，版本 %d 个" % (data["stats"]["files"], data["stats"]["versions"]))
+    print("索引     %d 篇（%s）" % (data["search"]["documents"], data["search"]["mode"]))
+    print("任务     %s" % (data["jobs"] or "无"))
+    print("磁盘剩余 %s" % human_size(free))
+    if data["last_error"]:
+        print("最近错误 %s %s: %s" % (data["last_error"]["id"][:8], data["last_error"]["kind"], data["last_error"]["last_error"]))
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    client = _client(args)
+    problems = []
+    try:
+        health = client.health()
+        print("✓ 服务可达：nest %s，schema v%s" % (health["version"], health["schema"]))
+    except Exception as exc:  # noqa: BLE001
+        print("✗ 服务连不上：%s" % exc)
+        return 2
+    try:
+        data = client.diag()
+    except Exception as exc:  # noqa: BLE001
+        print("✗ 取不到诊断信息（token 对吗？）：%s" % exc)
+        return 2
+    free = data["disk"]["free"]
+    if free < 200 * 1024 * 1024:
+        problems.append("磁盘剩余不足 200MB：%s" % human_size(free))
+    else:
+        print("✓ 磁盘剩余 %s" % human_size(free))
+    if data["stuck_jobs"]:
+        problems.append("%d 个任务卡在 running 超过 15 分钟" % data["stuck_jobs"])
+    else:
+        print("✓ 没有卡住的任务")
+    if data["last_error"]:
+        print("! 最近失败的任务：%s（%s）" % (data["last_error"]["kind"], data["last_error"]["last_error"]))
+    print("✓ 文件 %d，版本 %d，blob %d，索引 %d 篇" % (
+        data["stats"]["files"], data["stats"]["versions"],
+        data["stats"]["blobs"], data["search"]["documents"]))
+    for problem in problems:
+        print("✗ %s" % problem)
+    return 2 if problems else 0
+
+
+def cmd_backup(args) -> int:
+    from . import ops
+
+    config = _local_config(args)
+    result = ops.backup(config, Path(args.target))
+    print("备份好了：%s（%s，%d 个 blob）" % (
+        result["path"], human_size(result["bytes"]), result["blobs"]))
+    return 0
+
+
+def cmd_restore(args) -> int:
+    from . import ops
+
+    config = _local_config(args)
+    try:
+        result = ops.restore(config, Path(args.source), force=args.force)
+    except RuntimeError as exc:
+        print("nest: %s" % exc, file=sys.stderr)
+        return 2
+    print("恢复完成：%s（schema v%s）" % (result["db"], result["schema"]))
+    return 0
+
+
 def cmd_stats(args) -> int:
     payload = _client(args).stats()
     if args.json:
@@ -531,6 +617,19 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_cancel.add_argument("job_id")
     jobs_cancel.set_defaults(func=cmd_jobs)
     jobs_sub.add_parser("kinds", parents=[output], help="有哪些任务类型").set_defaults(func=cmd_jobs)
+
+    sub.add_parser("metrics", parents=[output], help="Prometheus 指标").set_defaults(func=cmd_metrics)
+    sub.add_parser("diag", parents=[output], help="服务端诊断信息").set_defaults(func=cmd_diag)
+    sub.add_parser("doctor", parents=[output], help="一键体检").set_defaults(func=cmd_doctor)
+
+    backup_parser = sub.add_parser("backup", parents=[output], help="本地打包备份（db + blobs）")
+    backup_parser.add_argument("target", help="输出 .tar.gz 路径")
+    backup_parser.set_defaults(func=cmd_backup)
+
+    restore_parser = sub.add_parser("restore", parents=[output], help="从备份包恢复")
+    restore_parser.add_argument("source", help="备份 .tar.gz")
+    restore_parser.add_argument("--force", action="store_true", help="覆盖已有数据")
+    restore_parser.set_defaults(func=cmd_restore)
 
     sub.add_parser("stats", parents=[output], help="服务端统计").set_defaults(func=cmd_stats)
     sub.add_parser("status", parents=[output], help="看看服务和登录状态").set_defaults(func=cmd_status)

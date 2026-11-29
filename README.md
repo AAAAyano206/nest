@@ -26,6 +26,8 @@
 | 协议 | 手写 HTTP/1.1 + JSON API，`docs/protocol.md` 是唯一契约 |
 | 同步 | `nest sync` 增量推拉一个目录；只传服务端缺的 blob；冲突时本地留 `.conflict-<主机>-<时间>` 副本 |
 | 事件流 | `GET /api/v1/events`（SSE）+ `nest watch`，改动实时可见 |
+| 可观测 | `/metrics`（Prometheus）、`nest diag`、`nest doctor` 一键体检 |
+| 备份 | `nest backup out.tar.gz` / `nest restore out.tar.gz`，整包搬走 db + blobs |
 | 网页控制台 | 浏览器里管理文件、搜索、跑任务、看统计；带 manifest 与 service worker，可「添加到主屏幕」 |
 | 后台任务 | 服务端小 worker：`index.reindex` / `blob.verify` / `storage.gc`，失败退避重试，进度可查 |
 | 内容检索 | 文本文件入库时建索引，`nest search 关键词` 按内容找文件；英文按词、中文按二字组 |
@@ -170,6 +172,21 @@ docker compose up -d
 docker build -t nest:0.1 .
 docker run -d -p 8780:8780 -v "$PWD/data:/data" -e NEST_HOME=/data nest:0.1
 ```
+
+## 运维
+
+```bash
+nest doctor                      # 一键体检：连通性、磁盘、卡住的任务、最近错误
+nest diag                        # 版本、库大小、blob 占用、任务分布、磁盘
+nest metrics                     # Prometheus 文本格式（也可以直接 curl /metrics）
+nest backup ~/nest-$(date +%F).tar.gz   # 停服务前后都能跑，db 用 SQLite backup 快照
+nest restore ~/nest-2026-11-29.tar.gz --force
+```
+
+- `/metrics` 不需要 token（只有聚合数，没有路径与内容）
+- `/api/v1/diag` 需要 token，返回服务端诊断详情
+- 备份包里是 `nest.db` + `blobs/` + `meta.json`，恢复要求目标目录空或 `--force`
+- 部署模板与升级、备份、排障步骤见 [docs/ops.md](docs/ops.md)
 
 ## 数据放在哪
 

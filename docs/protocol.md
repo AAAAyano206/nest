@@ -161,6 +161,16 @@ token 可以用 `Authorization` 头，也可以放在 `?token=`（浏览器 Even
  "search": {"documents": 4, "bytes": 13478, "mode": "fts"}}
 ```
 
+### GET /metrics
+
+Prometheus 文本格式，不需要 token。包含 `nest_up`、`nest_uptime_seconds`、`nest_files`、
+`nest_blobs`、`nest_jobs{status}`、`nest_http_requests_total{method,code}` 等。
+
+### GET /api/v1/diag
+
+需要 token。返回 `schema`、`db_bytes`、`wal_bytes`、`disk`、`stats`、`search`、`jobs`、
+`stuck_jobs`、`last_error`、`requests`。
+
 ### 静态页面
 
 `GET /`（控制台 HTML）、`GET /manifest.webmanifest`、`GET /sw.js`、`GET /icon.svg` 不需要 token；控制台里的请求仍然走上面那些需要认证的接口。

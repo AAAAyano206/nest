@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.0 — 2026-11-29
+
+运维。
+
+- `GET /metrics`：Prometheus 文本指标（运行时长、用户/文件/版本/blob、索引、任务、HTTP 计数）
+- `GET /api/v1/diag`：诊断详情（库大小、WAL、磁盘、卡住的任务、最近错误）
+- `nest doctor` 一键体检、`nest diag`、`nest metrics`
+- `nest backup` / `nest restore`：整包备份恢复（SQLite backup API + blobs）
+- `docs/ops.md`：systemd / launchd / 定时备份 / 抓指标 / 升级与排障
+
 ## v0.5.0 — 2026-11-29
 
 网页控制台 + PWA。
