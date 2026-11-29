@@ -87,3 +87,32 @@ def test_parse_rate_rejects_junk():
         ratelimit.parse_rate("abc")
     assert ratelimit.parse_rate("100/60") == (100.0, 60.0)
     assert ratelimit.parse_rate("50") == (50.0, 1.0)
+
+
+def test_sync_uses_breaker_for_remote(tmp_path):
+    from nest import sync
+
+    class Broken:
+        base_url = "http://broken"
+
+        def __init__(self):
+            self.calls = 0
+
+        def changes(self, **kwargs):
+            self.calls += 1
+            raise RuntimeError("network down")
+
+    client = Broken()
+    sync.BREAKERS.pop("http://broken", None)
+    root = tmp_path / "dir"
+    root.mkdir()
+    (root / "a.txt").write_text("hi", encoding="utf-8")
+    state = tmp_path / "state.json"
+
+    for _ in range(5):
+        with pytest.raises(RuntimeError):
+            sync.sync(client, root, state, host="test")
+    with pytest.raises(circuit.CircuitOpen):
+        sync.sync(client, root, state, host="test")
+    assert client.calls == 5
+    sync.BREAKERS.pop("http://broken", None)

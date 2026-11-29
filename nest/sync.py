@@ -14,7 +14,19 @@ import os
 import socket
 from pathlib import Path
 
+from . import circuit
 from .client import ClientError, NestClient
+
+BREAKERS = {}
+
+
+def breaker_for(client) -> circuit.CircuitBreaker:
+    """同一个远端（base_url）共用一个熔断器。"""
+
+    key = getattr(client, "base_url", "remote")
+    if key not in BREAKERS:
+        BREAKERS[key] = circuit.CircuitBreaker("remote:" + str(key), threshold=5, reset_timeout=15.0)
+    return BREAKERS[key]
 
 STATE_NAME = "sync.json"
 SKIP_DIRS = {".git", ".nest", "node_modules", "__pycache__", ".venv", ".pytest_cache"}
@@ -85,7 +97,7 @@ def conflict_name(relative: str, host: str = "") -> str:
 def _fetch_remote_changes(client: NestClient, since: int) -> tuple:
     changes, latest, cursor = [], since, since
     while True:
-        payload = client.changes(since=cursor, limit=1000)
+        payload = breaker_for(client).call(client.changes, since=cursor, limit=1000)
         batch = payload.get("changes") or []
         changes.extend(batch)
         latest = max(latest, int(payload.get("latest") or 0))
@@ -185,7 +197,7 @@ def sync(
         if change["op"] == "delete":
             continue
         try:
-            data = client.get_blob(change["sha"])
+            data = breaker_for(client).call(client.get_blob, change["sha"])
         except ClientError as exc:
             raise SyncError("取 %s 的内容失败：%s" % (path, exc))
         target = root / path
@@ -199,12 +211,12 @@ def sync(
     # 3) 推本地：只传缺的 blob，再建版本
     if plan_["upload"]:
         shas = [item["sha"] for item in plan_["upload"]]
-        missing = set(client.check_blobs(shas))
+        missing = set(breaker_for(client).call(client.check_blobs, shas))
         for item in plan_["upload"]:
             target = root / item["path"]
             if item["sha"] in missing:
-                client.put_blob(target.read_bytes())
-            result = client.commit(item["path"], item["sha"], note="nest sync")
+                breaker_for(client).call(client.put_blob, target.read_bytes())
+            result = breaker_for(client).call(client.commit, item["path"], item["sha"], note="nest sync")
             tracked[item["path"]] = {
                 "version": result.get("version"),
                 "sha": result.get("sha", item["sha"]),
@@ -223,14 +235,14 @@ def sync(
     # 5) 本地删除（远端也删，--delete 才做）
     for path in plan_["delete_remote"]:
         try:
-            client.delete(path)
+            breaker_for(client).call(client.delete, path)
             stats["deleted_remote"] += 1
             tracked.pop(path, None)
         except ClientError:
             pass
 
     # 自己刚写的变更也要跨过，不然下次同步会把它们当成远端更新再拉一遍
-    final = client.changes(since=latest, limit=1)
+    final = breaker_for(client).call(client.changes, since=latest, limit=1)
     latest = max(latest, int(final.get("latest") or 0))
     state["seq"] = latest
     save_state(state_path, state)
