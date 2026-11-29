@@ -24,7 +24,7 @@ jobs:
       - name: Test
         run: python -m pytest -q
 
-      - name: README quality (readme-doctor)
-        run: |
-          python -m pip install "git+https://github.com/AAAAyano206/readme-doctor@v0.1.0"
-          readme-doctor . --min-score 75
+  readme:
+    uses: AAAAyano206/readme-doctor/.github/workflows/readme-check.yml@v0.1.1
+    with:
+      min-score: 75
