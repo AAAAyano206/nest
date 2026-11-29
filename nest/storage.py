@@ -80,6 +80,19 @@ def read_blob(blobs_dir: Path, sha: str) -> bytes:
     return path.read_bytes()
 
 
+def store_blob(conn: sqlite3.Connection, blobs_dir: Path, data: bytes) -> str:
+    """只落 blob，不建文件版本（同步时客户端会先把内容推上来）。"""
+
+    sha = ensure_blob(blobs_dir, data)
+    with conn:
+        conn.execute(
+            "INSERT INTO blobs (sha, size, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(sha) DO NOTHING",
+            (sha, len(data), now()),
+        )
+    return sha
+
+
 def put_file(
     conn: sqlite3.Connection,
     blobs_dir: Path,
@@ -89,16 +102,33 @@ def put_file(
     note: str = "",
 ) -> dict:
     path = normalize_path(path)
-    sha = ensure_blob(blobs_dir, data)
-    size = len(data)
+    sha = store_blob(conn, blobs_dir, data)
+    return _write_version(conn, user_id, path, sha, len(data), note)
+
+
+def commit_blob(
+    conn: sqlite3.Connection,
+    blobs_dir: Path,
+    user_id: int,
+    path: str,
+    sha: str,
+    note: str = "",
+) -> dict:
+    """在已经上传好的 blob 上建一个版本（同步用，避免重复传内容）。"""
+
+    path = normalize_path(path)
+    target = blob_path(blobs_dir, sha)
+    if not target.exists():
+        raise StorageError("服务端还没有这个 blob：%s" % sha[:12])
+    return _write_version(conn, user_id, path, sha, target.stat().st_size, note)
+
+
+def _write_version(
+    conn: sqlite3.Connection, user_id: int, path: str, sha: str, size: int, note: str
+) -> dict:
     stamp = now()
     version_id = uuid.uuid4().hex
     with conn:
-        conn.execute(
-            "INSERT INTO blobs (sha, size, created_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(sha) DO NOTHING",
-            (sha, size, stamp),
-        )
         row = conn.execute(
             "SELECT * FROM files WHERE user_id = ? AND path = ?", (user_id, path)
         ).fetchone()
@@ -119,6 +149,11 @@ def put_file(
             "INSERT INTO versions (id, file_id, sha, size, note, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
             (version_id, file_id, sha, size, note, stamp),
+        )
+        conn.execute(
+            "INSERT INTO changes (user_id, path, op, version_id, sha, size, created_at) "
+            "VALUES (?, ?, 'put', ?, ?, ?, ?)",
+            (user_id, path, version_id, sha, size, stamp),
         )
     return {"path": path, "sha": sha, "size": size, "version": version_id, "created_at": stamp}
 
@@ -195,7 +230,30 @@ def delete_file(conn: sqlite3.Connection, user_id: int, path: str) -> bool:
         return False
     with conn:
         conn.execute("DELETE FROM files WHERE id = ?", (file_row["id"],))
+        conn.execute(
+            "INSERT INTO changes (user_id, path, op, version_id, sha, size, created_at) "
+            "VALUES (?, ?, 'delete', NULL, NULL, NULL, ?)",
+            (user_id, file_row["path"], now()),
+        )
     return True
+
+
+def changes(conn: sqlite3.Connection, user_id: int, since: int = 0, limit: int = 500) -> list:
+    """返回 since 之后的变更（含），按 seq 升序。"""
+
+    rows = conn.execute(
+        "SELECT seq, path, op, version_id, sha, size, created_at FROM changes "
+        "WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+        (user_id, int(since), int(limit)),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def latest_seq(conn: sqlite3.Connection, user_id: int) -> int:
+    row = conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) AS seq FROM changes WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    return int(row["seq"] or 0)
 
 
 def stats(conn: sqlite3.Connection, blobs_dir: Path) -> dict:

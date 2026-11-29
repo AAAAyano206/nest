@@ -6,7 +6,7 @@ from nest.client import ClientError, NestClient
 def test_health_over_http(client):
     body = client.health()
     assert body["ok"] is True
-    assert body["version"] == "0.1.0"
+    assert body["version"] == "0.2.0"
 
 
 def test_register_and_login_over_http(server):

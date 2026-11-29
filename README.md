@@ -10,7 +10,8 @@
 没有云、没有账号体系之外的依赖，一个 `nest serve` 就能跑起来。
 
 > M1（v0.1.x）= 核心：账号 / 会话 / 文件 / 版本 / 去重 / GC / CLI / API / Docker。
-> 后面还有 M2 同步、M3 搜索、M4 任务、M5 Web 控制台 + PWA、M6 运维。
+> M2（v0.2.x）= 同步：变更日志、blob 去重传输、目录增量同步、冲突留底、SSE 事件流。
+> 后面还有 M3 搜索、M4 任务、M5 Web 控制台 + PWA、M6 运维。
 
 ## 能力
 
@@ -23,6 +24,8 @@
 | 去重 | 内容按 sha256 存一次；相同内容不重复占空间，`stats` 会报告省下多少 |
 | GC | 删掉没有被任何版本引用的 blob，默认 dry-run |
 | 协议 | 手写 HTTP/1.1 + JSON API，`docs/protocol.md` 是唯一契约 |
+| 同步 | `nest sync` 增量推拉一个目录；只传服务端缺的 blob；冲突时本地留 `.conflict-<主机>-<时间>` 副本 |
+| 事件流 | `GET /api/v1/events`（SSE）+ `nest watch`，改动实时可见 |
 | 单测 | 纯标准库 + pytest，不依赖外部服务 |
 
 ## 架构
@@ -78,6 +81,20 @@ nest token create alice --days 90
 # AAAA... 只显示这一次
 ```
 
+## 同步一个目录
+
+```bash
+nest sync ~/notes --dry-run    # 先看看会做什么
+nest sync ~/notes              # 只传服务端没有的 blob，再建版本
+nest changes                   # 看服务器上的变更日志
+nest watch                     # 盯着事件流（SSE），Ctrl-C 退出
+```
+
+- 状态在 `~/.nest/sync.json`（`--state` 可改），记着最后同步到的 `seq`。
+- 同一个文件两边都改了：本地文件改名成 `a.conflict-<主机>-<时间>.md` 留底，再把远端版本拉下来。
+- 本地删掉的文件默认**不会**删远端；确定要删加 `--delete`。
+- 远端删掉的、本地没改过的文件，会被同步删除。
+
 ## 命令
 
 | 命令 | 作用 |
@@ -92,6 +109,8 @@ nest token create alice --days 90
 | `nest get <路径> [-o 文件] [--version]` | 下载当前或历史版本 |
 | `nest versions <路径>` | 看版本历史 |
 | `nest stats` / `status` | 服务端统计 / 连通性与登录态 |
+| `nest sync <目录> [--dry-run] [--delete]` | 增量同步一个目录 |
+| `nest changes [--since]` / `watch` | 看变更日志 / 盯事件流 |
 | `nest migrate` / `gc [--apply]` | 迁移 schema / 清理孤儿 blob |
 | `nest passwd <名字>` | 改口令 |
 

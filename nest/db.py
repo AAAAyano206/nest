@@ -11,7 +11,7 @@ import sqlite3
 from pathlib import Path
 from typing import List, Tuple
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class DbError(RuntimeError):
@@ -77,6 +77,25 @@ MIGRATIONS: List[Tuple[int, List[str]]] = [
                 created_at TEXT NOT NULL
             )
             """,
+        ],
+    ),
+    (
+        2,
+        [
+            """
+            CREATE TABLE IF NOT EXISTS changes (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                op TEXT NOT NULL,
+                version_id TEXT,
+                sha TEXT,
+                size INTEGER,
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS changes_user_seq ON changes(user_id, seq)",
+            "CREATE INDEX IF NOT EXISTS changes_user_path ON changes(user_id, path)",
         ],
     ),
 ]

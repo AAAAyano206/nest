@@ -82,6 +82,43 @@
 删除整条记录（连同它的所有版本），`204`；不存在返回 `404`。
 内容 blob 交给 `nest gc` 回收。
 
+### GET /changes?since=<seq>&limit=<n>
+
+```json
+{"changes": [{"seq": 12, "path": "notes/a.md", "op": "put", "version_id": "…",
+              "sha": "…", "size": 10, "created_at": "…"}],
+ "latest": 12}
+```
+
+`op` 是 `put` 或 `delete`；`since` 不含，按 `seq` 升序，最多 1000 条。
+
+### POST /blobs/check
+
+```json
+{"shas": ["…"]}  →  {"missing": ["…"]}
+```
+
+### PUT /blobs/<sha>
+
+请求体是原始字节，服务端校验 `sha256(body) == sha`，不符返回 `400 sha_mismatch`。
+
+### GET /blobs/<sha>
+
+返回内容字节；不存在返回 `404`。
+
+### POST /files/<path>/commit
+
+```json
+{"sha": "…", "note": "nest sync"}
+```
+
+用已经上传的 blob 建一个版本（不重传内容），返回 `201` 与文件信息。
+
+### GET /events?since=<seq>（SSE）
+
+`text/event-stream`：每条变更一行 `id: <seq>` + `data: <JSON>`，没有新变更时每 2 秒发一次 `: ping`。
+token 可以用 `Authorization` 头，也可以放在 `?token=`（浏览器 EventSource 用得上）。
+
 ### GET /stats
 
 ```json

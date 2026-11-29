@@ -1,12 +1,14 @@
 from conftest import call, payload_of
 
+from nest import db
+
 
 def test_health(app):
     response = call(app, "GET", "/api/v1/health")
     assert response.status == 200
     body = payload_of(response)
     assert body["name"] == "nest"
-    assert body["schema"] == 1
+    assert body["schema"] == db.SCHEMA_VERSION
 
 
 def test_first_user_becomes_admin_then_member(app):
@@ -94,4 +96,4 @@ def test_stats(app, account):
     assert body["blobs"] == 1
     assert body["saved_bytes"] == 4
     assert body["users"] == 1
-    assert body["schema"] == 1
+    assert body["schema"] == db.SCHEMA_VERSION

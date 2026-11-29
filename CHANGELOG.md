@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.0 — 2026-11-29
+
+同步。
+
+- 变更日志（schema v2）：每次 put / delete 追加一条 changes，`GET /changes?since=`
+- blob 接口：`POST /blobs/check`、`PUT /blobs/<sha>`、`GET /blobs/<sha>`，同步时只传服务端没有的内容
+- `POST /files/<path>/commit`：先传 blob，再用 sha 建版本，避免重复传内容
+- `nest sync <目录>`：增量上传 / 下载，状态存 `~/.nest/sync.json`；冲突时本地改名成 `.conflict-<主机>-<时间>` 留底
+- `nest changes` 看变更日志；`nest watch` 通过 SSE（`/api/v1/events`）实时跟进
+- `--dry-run` 预演、`--delete` 才把本地删除同步到远端
+
 ## v0.1.0 — 2026-11-29
 
 第一个版本。

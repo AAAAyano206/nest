@@ -27,7 +27,7 @@ def test_init_and_migrate(home, capsys):
 
     code, out = run(home, "migrate", capsys=capsys)
     assert code == 0
-    assert "schema v1" in out.out
+    assert "schema v%d" % db.SCHEMA_VERSION in out.out
 
 
 def test_user_add_and_token(home, capsys, monkeypatch):
@@ -126,4 +126,4 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nest 0.1.0" in capsys.readouterr().out
+    assert "nest 0.2.0" in capsys.readouterr().out

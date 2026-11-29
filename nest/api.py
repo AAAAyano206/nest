@@ -208,6 +208,69 @@ def stats(conn, request: Request) -> Response:
     return json_response(payload)
 
 
+@route("POST", r"^/api/v1/files/(?P<path>.+)/commit$")
+def file_commit(conn, request: Request) -> Response:
+    path = unquote(request.params["path"])
+    payload = _json_body(request)
+    sha = str(payload.get("sha") or "")
+    if len(sha) != 64:
+        raise ApiError(400, "bad_request", "sha 要是 64 位 hex")
+    result = storage.commit_blob(
+        conn, request.app_blobs, request.user["id"], path, sha, note=str(payload.get("note") or "")
+    )
+    return json_response(result, status=201)
+
+
+@route("GET", r"^/api/v1/changes$")
+def changes_list(conn, request: Request) -> Response:
+    try:
+        since = int(request.query.get("since", ["0"])[0] or 0)
+        limit = int(request.query.get("limit", ["500"])[0] or 500)
+    except ValueError:
+        raise ApiError(400, "bad_query", "since / limit 要是整数")
+    limit = max(1, min(1000, limit))
+    rows = storage.changes(conn, request.user["id"], since, limit)
+    return json_response({"changes": rows, "latest": storage.latest_seq(conn, request.user["id"])})
+
+
+@route("POST", r"^/api/v1/blobs/check$")
+def blobs_check(conn, request: Request) -> Response:
+    payload = _json_body(request)
+    shas = payload.get("shas") or []
+    if not isinstance(shas, list):
+        raise ApiError(400, "bad_request", "shas 要是数组")
+    missing = [
+        str(sha)
+        for sha in shas
+        if not storage.blob_path(request.app_blobs, str(sha)).exists()
+    ]
+    return json_response({"missing": missing})
+
+
+@route("PUT", r"^/api/v1/blobs/(?P<sha>[0-9a-f]{64})$")
+def blob_put(conn, request: Request) -> Response:
+    sha = request.params["sha"]
+    if storage.sha256_bytes(request.body) != sha:
+        raise ApiError(400, "sha_mismatch", "内容与 sha 对不上")
+    stored = storage.store_blob(conn, request.app_blobs, request.body)
+    return json_response({"sha": stored, "size": len(request.body)}, status=201)
+
+
+@route("GET", r"^/api/v1/blobs/(?P<sha>[0-9a-f]{64})$")
+def blob_get(conn, request: Request) -> Response:
+    sha = request.params["sha"]
+    try:
+        body = storage.read_blob(request.app_blobs, sha)
+    except storage.StorageError as exc:
+        raise ApiError(404, "not_found", str(exc))
+    return Response(
+        status=200,
+        body=body,
+        content_type="application/octet-stream",
+        headers={"X-Nest-Sha": sha},
+    )
+
+
 class App:
     """把配置、路由和请求日志黏在一起。"""
 
@@ -302,7 +365,56 @@ def make_handler(app: App):
         def do_OPTIONS(self) -> None:  # noqa: N802
             self._send(Response(status=204))
 
+        def _sse(self) -> None:
+            """变更事件流（SSE）：比 WebSocket 省事，curl / 浏览器都能读。"""
+
+            from urllib.parse import parse_qs as _parse_qs
+
+            parsed = urlparse(self.path)
+            query = _parse_qs(parsed.query or "")
+            token = (dict(self.headers).get("Authorization") or "")[7:].strip()
+            if not token:
+                token = (query.get("token") or [""])[0]
+            try:
+                since = int((query.get("since") or ["0"])[0] or 0)
+            except ValueError:
+                since = 0
+            conn = db.open_db(app.config.home)
+            user = auth.authenticate(conn, token)
+            if user is None:
+                conn.close()
+                self._send(error_response(401, "unauthorized", "需要一个有效的 token"))
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                while True:
+                    rows = storage.changes(conn, user["id"], since, 100)
+                    if rows:
+                        for row in rows:
+                            since = int(row["seq"])
+                            payload = json.dumps(row, ensure_ascii=False)
+                            self.wfile.write(
+                                ("id: %d\ndata: %s\n\n" % (row["seq"], payload)).encode("utf-8")
+                            )
+                        self.wfile.flush()
+                    else:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        time.sleep(2)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                conn.close()
+
         def do_GET(self) -> None:  # noqa: N802
+            if urlparse(self.path).path == "/api/v1/events":
+                self._sse()
+                return
             self._send(app.handle("GET", self.path, dict(self.headers), b""))
 
         def do_POST(self) -> None:  # noqa: N802

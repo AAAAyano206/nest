@@ -7,11 +7,15 @@ import getpass
 import json
 import os
 import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
 
 from . import __version__, auth, db, storage
 from .api import App, serve
 from .client import DEFAULT_URL, ClientError, NestClient
 from .config import ConfigError, load_config
+from .sync import SyncError, sync as run_sync
 
 
 class CliError(RuntimeError):
@@ -229,6 +233,80 @@ def cmd_stats(args) -> int:
     return 0
 
 
+def cmd_sync(args) -> int:
+    config = _config(args).ensure()
+    client = _client(args)
+    root = Path(args.directory).expanduser()
+    state_path = Path(args.state).expanduser() if args.state else config.home / "sync.json"
+    stats = run_sync(
+        client,
+        root,
+        state_path,
+        dry_run=args.dry_run,
+        delete=args.delete,
+        host=args.host,
+    )
+    if args.json:
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
+        return 0
+    if args.dry_run:
+        plan = stats.get("plan", {})
+        print("预演：%s" % root)
+        for item in plan.get("upload", []):
+            print("  ↑ %s（%s）" % (item["path"], human_size(item["size"])))
+        for item in plan.get("download", []):
+            print("  ↓ %s" % item["path"])
+        for item in plan.get("delete_local", []):
+            print("  ✗ %s（远端已删）" % item["path"])
+        for item in plan.get("delete_remote", []):
+            print("  ✗ %s（本地已删）" % item["path"])
+        for item in plan.get("conflicts", []):
+            print("  ! %s（%s）" % (item["path"], item["reason"]))
+        print("seq: %d" % stats.get("seq", 0))
+        return 0
+    print("同步完成：上传 %d、下载 %d、冲突 %d、删除 %d/%d（seq %d）"
+          % (stats["uploaded"], stats["downloaded"], stats["conflicts"],
+             stats["deleted"], stats["deleted_remote"], stats["seq"]))
+    return 0
+
+
+def cmd_changes(args) -> int:
+    payload = _client(args).changes(since=args.since, limit=args.limit)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    for row in payload["changes"]:
+        mark = "↑" if row["op"] == "put" else "✗"
+        print("%6d %s %s  %s  %s" % (row["seq"], mark, row["path"], row["created_at"], (row["sha"] or "")[:8]))
+    print("最新 seq：%d" % payload["latest"])
+    return 0
+
+
+def cmd_watch(args) -> int:
+    token = _token(args)
+    if not token:
+        raise CliError("还没有 token，先 `nest login 用户名`，或者设 NEST_TOKEN")
+    url = "%s/api/v1/events?since=%d" % (args.url or DEFAULT_URL, args.since)
+    request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    try:
+        with urllib.request.urlopen(request, timeout=args.timeout) as response:
+            for raw in response:
+                line = raw.decode("utf-8", "replace").rstrip("\n")
+                if line.startswith("data: "):
+                    row = json.loads(line[6:])
+                    mark = "↑" if row["op"] == "put" else "✗"
+                    print("%6d %s %s  %s" % (row["seq"], mark, row["path"], row["created_at"]), flush=True)
+                elif line.startswith(":") and args.verbose:
+                    print("…", flush=True)
+    except KeyboardInterrupt:
+        return 0
+    except urllib.error.HTTPError as exc:
+        raise CliError("服务端拒绝了事件流（HTTP %d）" % exc.code)
+    except urllib.error.URLError as exc:
+        raise CliError("连不上事件流：%s" % exc.reason)
+    return 0
+
+
 def cmd_status(args) -> int:
     client = NestClient(args.url or DEFAULT_URL)
     health = client.health()
@@ -339,6 +417,25 @@ def build_parser() -> argparse.ArgumentParser:
     versions.add_argument("path")
     versions.set_defaults(func=cmd_versions)
 
+    sync_parser = sub.add_parser("sync", parents=[output], help="把目录和服务器同步")
+    sync_parser.add_argument("directory")
+    sync_parser.add_argument("--state", default="", help="同步状态文件（默认 home/sync.json）")
+    sync_parser.add_argument("--dry-run", action="store_true", help="只预演，不动文件")
+    sync_parser.add_argument("--delete", action="store_true", help="本地删掉的文件也在远端删")
+    sync_parser.add_argument("--host", default="", help="冲突文件名里的主机名")
+    sync_parser.set_defaults(func=cmd_sync)
+
+    changes_parser = sub.add_parser("changes", parents=[output], help="看变更日志")
+    changes_parser.add_argument("--since", type=int, default=0)
+    changes_parser.add_argument("--limit", type=int, default=200)
+    changes_parser.set_defaults(func=cmd_changes)
+
+    watch_parser = sub.add_parser("watch", parents=[output], help="盯着变更事件流（SSE）")
+    watch_parser.add_argument("--since", type=int, default=0)
+    watch_parser.add_argument("--timeout", type=int, default=3600)
+    watch_parser.add_argument("-v", "--verbose", action="store_true", help="也打印心跳")
+    watch_parser.set_defaults(func=cmd_watch)
+
     sub.add_parser("stats", parents=[output], help="服务端统计").set_defaults(func=cmd_stats)
     sub.add_parser("status", parents=[output], help="看看服务和登录状态").set_defaults(func=cmd_status)
     sub.add_parser("migrate", parents=[output], help="跑 schema 迁移").set_defaults(func=cmd_migrate)
@@ -362,7 +459,7 @@ def main(argv=None) -> int:
         return 0
     try:
         return args.func(args)
-    except (CliError, ClientError, ConfigError, auth.AuthError, storage.StorageError) as exc:
+    except (CliError, ClientError, ConfigError, auth.AuthError, storage.StorageError, SyncError) as exc:
         print("nest: %s" % exc, file=sys.stderr)
         return 2
     except FileNotFoundError as exc:

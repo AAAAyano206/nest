@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import urllib.error
 import urllib.parse
@@ -105,3 +106,22 @@ class NestClient:
 
     def stats(self):
         return self.request("GET", "/api/v1/stats")
+
+    def changes(self, since: int = 0, limit: int = 500):
+        return self.request("GET", "/api/v1/changes?since=%d&limit=%d" % (since, limit))
+
+    def check_blobs(self, shas):
+        return self.request("POST", "/api/v1/blobs/check", {"shas": list(shas)})["missing"]
+
+    def put_blob(self, data: bytes) -> str:
+        sha = hashlib.sha256(data).hexdigest()
+        self.request("PUT", "/api/v1/blobs/" + sha, data)
+        return sha
+
+    def get_blob(self, sha: str) -> bytes:
+        return self.request("GET", "/api/v1/blobs/" + sha, raw=True)
+
+    def commit(self, path: str, sha: str, note: str = ""):
+        return self.request(
+            "POST", "/api/v1/files/" + quote_path(path) + "/commit", {"sha": sha, "note": note}
+        )
