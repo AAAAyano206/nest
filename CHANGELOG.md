@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.0 — 2026-11-29
+
+网页控制台 + PWA。
+
+- `GET /` 单文件前端：登录、文件上传/下载/版本/删除、内容搜索、后台任务、统计面板
+- 深链 `/?tab=files|search|jobs|stats`
+- `manifest.webmanifest` + `sw.js`（shell 缓存，离线也能打开壳）+ `/icon.svg`
+- `/api/v1/stats` 增加 `version`
+
 ## v0.4.0 — 2026-11-29
 
 后台任务。

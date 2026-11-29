@@ -161,6 +161,10 @@ token 可以用 `Authorization` 头，也可以放在 `?token=`（浏览器 Even
  "search": {"documents": 4, "bytes": 13478, "mode": "fts"}}
 ```
 
+### 静态页面
+
+`GET /`（控制台 HTML）、`GET /manifest.webmanifest`、`GET /sw.js`、`GET /icon.svg` 不需要 token；控制台里的请求仍然走上面那些需要认证的接口。
+
 ## 约定
 
 - 路径是相对路径，禁止 `..`、绝对路径与控制字符，最长 1024。

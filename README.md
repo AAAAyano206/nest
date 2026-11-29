@@ -26,6 +26,7 @@
 | 协议 | 手写 HTTP/1.1 + JSON API，`docs/protocol.md` 是唯一契约 |
 | 同步 | `nest sync` 增量推拉一个目录；只传服务端缺的 blob；冲突时本地留 `.conflict-<主机>-<时间>` 副本 |
 | 事件流 | `GET /api/v1/events`（SSE）+ `nest watch`，改动实时可见 |
+| 网页控制台 | 浏览器里管理文件、搜索、跑任务、看统计；带 manifest 与 service worker，可「添加到主屏幕」 |
 | 后台任务 | 服务端小 worker：`index.reindex` / `blob.verify` / `storage.gc`，失败退避重试，进度可查 |
 | 内容检索 | 文本文件入库时建索引，`nest search 关键词` 按内容找文件；英文按词、中文按二字组 |
 | 单测 | 纯标准库 + pytest，不依赖外部服务 |
@@ -97,6 +98,20 @@ nest search 冲突                # 按内容搜（文本文件会自动建索�
 - 同一个文件两边都改了：本地文件改名成 `a.conflict-<主机>-<时间>.md` 留底，再把远端版本拉下来。
 - 本地删掉的文件默认**不会**删远端；确定要删加 `--delete`。
 - 远端删掉的、本地没改过的文件，会被同步删除。
+
+## 网页控制台
+
+`nest serve` 之后打开 `http://127.0.0.1:8780/`：
+
+- 文件：上传、下载、看版本、删除
+- 搜索：按内容搜，结果带上下文片段
+- 任务：一键重建索引 / 校验 blob / 清理孤儿 blob，看进度和错误
+- 状态：文件、版本、去重省下的空间、索引文档数
+
+![nest 控制台](docs/screenshot.png)
+
+页面是单文件前端，没有构建步骤；带 `manifest.webmanifest` 与 `sw.js`，Safari/Chrome 里可以「添加到主屏幕」当小应用用。
+`/?tab=jobs` 之类的深链会直接打开对应标签。
 
 ## 后台任务
 

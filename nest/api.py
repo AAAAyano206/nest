@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, auth, db, jobs, search, storage
+from . import __version__, auth, db, jobs, search, storage, web
 from .config import MAX_BODY, Config
 
 
@@ -83,6 +83,30 @@ def _token_from(request: Request) -> str:
     if header.lower().startswith("bearer "):
         return header[7:].strip()
     return request.headers.get("x-nest-token", "") or request.query.get("token", [""])[0]
+
+
+@route("GET", r"^/$", auth_required=False)
+def index_page(conn, request: Request) -> Response:
+    return Response(body=web.PAGE.encode("utf-8"), content_type="text/html; charset=utf-8")
+
+
+@route("GET", r"^/manifest.webmanifest$", auth_required=False)
+def manifest(conn, request: Request) -> Response:
+    return Response(
+        body=web.MANIFEST.encode("utf-8"), content_type="application/manifest+json; charset=utf-8"
+    )
+
+
+@route("GET", r"^/sw.js$", auth_required=False)
+def service_worker(conn, request: Request) -> Response:
+    return Response(
+        body=web.SW.encode("utf-8"), content_type="application/javascript; charset=utf-8"
+    )
+
+
+@route("GET", r"^/icon.svg$", auth_required=False)
+def icon(conn, request: Request) -> Response:
+    return Response(body=web.ICON.encode("utf-8"), content_type="image/svg+xml; charset=utf-8")
 
 
 @route("GET", r"^/api/v1/health$", auth_required=False)
@@ -206,6 +230,7 @@ def stats(conn, request: Request) -> Response:
     payload["users"] = auth.user_count(conn)
     payload["schema"] = db.current_version(conn)
     payload["search"] = search.stats(conn, request.user["id"])
+    payload["version"] = __version__
     return json_response(payload)
 
 
