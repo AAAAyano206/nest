@@ -215,6 +215,22 @@ docker build -t nest:0.1 .
 docker run -d -p 8780:8780 -v "$PWD/data:/data" -e NEST_HOME=/data nest:0.1
 ```
 
+## 压测
+
+```bash
+python tools/load_test.py --clients 8 --ops 20
+```
+
+本机（M 系列 Mac，单进程 stdlib 服务，未调优）8 并发 × 480 次操作：
+
+| 操作 | p50 | p95 |
+| --- | --- | --- |
+| 上传 2.3 KB | 10.2 ms | 46.9 ms |
+| 下载 | 3.6 ms | 10.2 ms |
+| 混合检索 | 10.3 ms | 28.1 ms |
+
+合计约 585 req/s，0 失败。要更高吞吐就多开几个进程 + 前置 Caddy。
+
 ## 运维
 
 ```bash
