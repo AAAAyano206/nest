@@ -173,13 +173,26 @@ def _write_version(
     return {"path": path, "sha": sha, "size": size, "version": version_id, "created_at": stamp}
 
 
-def get_file(conn: sqlite3.Connection, user_id: int, path: str) -> Optional[sqlite3.Row]:
+def _scope(column: str, user_id: int, member_ids=None) -> tuple:
+    """租户共享读取：给了成员列表就按 IN 聚合，否则只查自己。"""
+
+    if member_ids:
+        ids = [int(item) for item in member_ids]
+        return "%s IN (%s)" % (column, ",".join("?" for _ in ids)), list(ids)
+    return "%s = ?" % column, [int(user_id)]
+
+
+def get_file(
+    conn: sqlite3.Connection, user_id: int, path: str, member_ids=None
+) -> Optional[sqlite3.Row]:
     try:
         path = normalize_path(path)
     except StorageError:
         return None
+    clause, params = _scope("user_id", user_id, member_ids)
     return conn.execute(
-        "SELECT * FROM files WHERE user_id = ? AND path = ?", (user_id, path)
+        "SELECT * FROM files WHERE %s AND path = ? ORDER BY updated_at DESC LIMIT 1" % clause,
+        params + [path],
     ).fetchone()
 
 
@@ -191,11 +204,11 @@ def current_version(conn: sqlite3.Connection, file_id: int) -> Optional[sqlite3.
 
 
 def resolve(
-    conn: sqlite3.Connection, user_id: int, path: str, version_id: str = ""
+    conn: sqlite3.Connection, user_id: int, path: str, version_id: str = "", member_ids=None
 ) -> tuple:
     """返回 (file_row, version_row)；找不到就抛错。"""
 
-    file_row = get_file(conn, user_id, path)
+    file_row = get_file(conn, user_id, path, member_ids)
     if file_row is None:
         raise StorageError("文件不存在：%s" % path)
     if version_id:
@@ -212,23 +225,30 @@ def resolve(
     return file_row, version
 
 
-def list_files(conn: sqlite3.Connection, user_id: int) -> list:
+def list_files(conn: sqlite3.Connection, user_id: int, member_ids=None) -> list:
+    clause, params = _scope("f.user_id", user_id, member_ids)
     rows = conn.execute(
         """
-        SELECT f.path, f.updated_at, v.sha, v.size, v.id AS version,
+        SELECT f.user_id, f.path, f.updated_at, v.sha, v.size, v.id AS version,
                (SELECT COUNT(*) FROM versions v2 WHERE v2.file_id = f.id) AS versions
         FROM files f
         LEFT JOIN versions v ON v.id = f.current_version
-        WHERE f.user_id = ?
-        ORDER BY f.path
-        """,
-        (user_id,),
+        WHERE %s
+        ORDER BY f.path, f.updated_at DESC
+        """ % clause,
+        params,
     ).fetchall()
-    return [dict(row) for row in rows]
+    # 多成员共享时同一路径可能出现多份；保留最新的一份
+    seen = {}
+    for row in rows:
+        item = dict(row)
+        if item["path"] not in seen:
+            seen[item["path"]] = item
+    return list(seen.values())
 
 
-def history(conn: sqlite3.Connection, user_id: int, path: str) -> list:
-    file_row = get_file(conn, user_id, path)
+def history(conn: sqlite3.Connection, user_id: int, path: str, member_ids=None) -> list:
+    file_row = get_file(conn, user_id, path, member_ids)
     if file_row is None:
         raise StorageError("文件不存在：%s" % path)
     rows = conn.execute(
@@ -239,30 +259,33 @@ def history(conn: sqlite3.Connection, user_id: int, path: str) -> list:
     return [dict(row) for row in rows]
 
 
-def delete_file(conn: sqlite3.Connection, user_id: int, path: str) -> bool:
-    file_row = get_file(conn, user_id, path)
+def delete_file(conn: sqlite3.Connection, user_id: int, path: str, member_ids=None) -> bool:
+    file_row = get_file(conn, user_id, path, member_ids)
     if file_row is None:
         return False
     from . import search
 
-    search.remove(conn, user_id, file_row["path"])
+    search.remove(conn, file_row["user_id"], file_row["path"])
     with conn:
         conn.execute("DELETE FROM files WHERE id = ?", (file_row["id"],))
         conn.execute(
             "INSERT INTO changes (user_id, path, op, version_id, sha, size, created_at) "
             "VALUES (?, ?, 'delete', NULL, NULL, NULL, ?)",
-            (user_id, file_row["path"], now()),
+            (file_row["user_id"], file_row["path"], now()),
         )
     return True
 
 
-def changes(conn: sqlite3.Connection, user_id: int, since: int = 0, limit: int = 500) -> list:
+def changes(
+    conn: sqlite3.Connection, user_id: int, since: int = 0, limit: int = 500, member_ids=None
+) -> list:
     """返回 since 之后的变更（含），按 seq 升序。"""
 
+    clause, params = _scope("user_id", user_id, member_ids)
     rows = conn.execute(
         "SELECT seq, path, op, version_id, sha, size, created_at FROM changes "
-        "WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-        (user_id, int(since), int(limit)),
+        "WHERE %s AND seq > ? ORDER BY seq LIMIT ?" % clause,
+        params + [int(since), int(limit)],
     ).fetchall()
     return [dict(row) for row in rows]
 

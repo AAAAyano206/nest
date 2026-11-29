@@ -23,16 +23,20 @@ def quote_path(path: str) -> str:
 
 
 class NestClient:
-    def __init__(self, base_url: str = DEFAULT_URL, token: str = "", timeout: int = 60):
+    def __init__(self, base_url: str = DEFAULT_URL, token: str = "", timeout: int = 60, tenant: str = ""):
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        self.tenant = tenant
 
-    def request(self, method: str, path: str, body=None, raw: bool = False, note: str = ""):
+    def request(self, method: str, path: str, body=None, raw: bool = False, note: str = "", tenant: str = ""):
         url = self.base_url + path
         headers = {"User-Agent": "nest-cli"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
+        tenant = tenant or self.tenant
+        if tenant:
+            headers["X-Nest-Tenant"] = tenant
         data = None
         if body is not None:
             if isinstance(body, (bytes, bytearray)):
@@ -121,6 +125,57 @@ class NestClient:
 
     def unshare(self, token: str):
         return self.request("DELETE", "/api/v1/shares/%s" % token)
+
+    # ---- 租户与审计 ----
+
+    def tenants(self, tenant: str = ""):
+        return self.request("GET", "/api/v1/tenants", tenant=tenant)
+
+    def tenant(self, slug: str):
+        return self.request("GET", "/api/v1/tenants/" + slug)
+
+    def create_tenant(self, slug: str, name: str = ""):
+        return self.request("POST", "/api/v1/tenants", {"slug": slug, "name": name})
+
+    def members(self, slug: str):
+        return self.request("GET", "/api/v1/tenants/%s/members" % slug)
+
+    def add_member(self, slug: str, username: str, role: str = "viewer"):
+        return self.request(
+            "POST", "/api/v1/tenants/%s/members" % slug, {"username": username, "role": role}
+        )
+
+    def set_member_role(self, slug: str, username: str, role: str):
+        return self.request(
+            "PATCH", "/api/v1/tenants/%s/members/%s" % (slug, username), {"role": role}
+        )
+
+    def remove_member(self, slug: str, username: str):
+        return self.request("DELETE", "/api/v1/tenants/%s/members/%s" % (slug, username))
+
+    def acl(self, path: str, tenant: str = ""):
+        return self.request("GET", "/api/v1/files/%s/acl" % quote_path(path), tenant=tenant)
+
+    def set_acl(self, path: str, username: str, role: str = "viewer", tenant: str = ""):
+        return self.request(
+            "PUT",
+            "/api/v1/files/%s/acl" % quote_path(path),
+            {"username": username, "role": role},
+            tenant=tenant,
+        )
+
+    def clear_acl(self, path: str, username: str, tenant: str = ""):
+        return self.request(
+            "DELETE", "/api/v1/files/%s/acl/%s" % (quote_path(path), username), tenant=tenant
+        )
+
+    def audit(self, tenant: str = "", limit: int = 50, action: str = "", target: str = ""):
+        query = "?limit=%d" % limit
+        if action:
+            query += "&action=" + urllib.parse.quote(action)
+        if target:
+            query += "&target=" + urllib.parse.quote(target)
+        return self.request("GET", "/api/v1/audit" + query, tenant=tenant)
 
     def search(self, query: str, limit: int = 20, mode: str = "hybrid",
                path: str = "", ext: str = "", since: str = ""):

@@ -28,6 +28,8 @@
 | 事件流 | `GET /api/v1/events`（SSE）+ `nest watch`，改动实时可见 |
 | 可观测 | `/metrics`（Prometheus）、`nest diag`、`nest doctor` 一键体检 |
 | 备份 | `nest backup out.tar.gz` / `nest restore out.tar.gz`，整包搬走 db + blobs |
+| 多租户 | 团队共享同一套文件视图，owner / admin / editor / viewer 四级角色，单条路径可以单独授权 |
+| 审计 | 谁在什么时候对哪个文件做了什么，全部落 `audit_log`，可按动作和目标查 |
 | 网页控制台 | 浏览器里管理文件、搜索、跑任务、看统计；带 manifest 与 service worker，可「添加到主屏幕」 |
 | 后台任务 | 服务端小 worker：`index.reindex` / `blob.verify` / `storage.gc`，失败退避重试，进度可查 |
 | 内容检索 | 文本文件入库时同时建 FTS5 词法索引和 256 维哈希向量，默认混合排序；支持 `path:` / `ext:` / `since:` 过滤 |
@@ -101,6 +103,27 @@ nest search 冲突                # 按内容搜（文本文件会自动建索�
 - 同一个文件两边都改了：本地文件改名成 `a.conflict-<主机>-<时间>.md` 留底，再把远端版本拉下来。
 - 本地删掉的文件默认**不会**删远端；确定要删加 `--delete`。
 - 远端删掉的、本地没改过的文件，会被同步删除。
+
+## 多租户与权限
+
+资源仍记在创建者名下，租户通过成员表把一组人聚在一起：读的时候按成员集合聚合，写的时候看角色。
+
+| 角色 | 能做 |
+| --- | --- |
+| viewer | 读文件、搜索、看审计 |
+| editor | + 上传、改、删、分享、建任务 |
+| admin | + 管成员、设置单条路径 ACL |
+| owner | + 删租户（每个租户至少留一个） |
+
+```bash
+nest tenant create lab --name 实验室       # 建租户，自己是 owner
+nest tenant add lab bob --role editor     # 把人加进来
+nest --tenant lab ls                      # 以 lab 的身份列文件
+nest tenant acl docs/report.md --user bob --role editor
+nest --tenant lab audit -n 20             # 看审计
+```
+
+HTTP 上用 `X-Nest-Tenant: lab` 头选择租户，不传就是个人租户（slug 等于用户名）。
 
 ## 网页控制台
 

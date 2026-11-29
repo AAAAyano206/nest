@@ -171,6 +171,24 @@ Prometheus 文本格式，不需要 token。包含 `nest_up`、`nest_uptime_seco
 需要 token。返回 `schema`、`db_bytes`、`wal_bytes`、`disk`、`stats`、`search`、`jobs`、
 `stuck_jobs`、`last_error`、`requests`。
 
+### 租户
+
+请求头 `X-Nest-Tenant: <slug>`（或 query `?tenant=`）选择租户，缺省是个人租户。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/v1/tenants` | 建租户 `{slug, name}` |
+| GET | `/api/v1/tenants` | 我所在的租户 |
+| GET | `/api/v1/tenants/<slug>` | 租户详情与成员 |
+| GET | `/api/v1/tenants/<slug>/members` | 成员列表 |
+| POST | `/api/v1/tenants/<slug>/members` | 加成员 `{username, role}` |
+| PATCH | `/api/v1/tenants/<slug>/members/<username>` | 改角色 `{role}` |
+| DELETE | `/api/v1/tenants/<slug>/members/<username>` | 移除成员 |
+| GET | `/api/v1/files/<path>/acl` | 看路径 ACL |
+| PUT | `/api/v1/files/<path>/acl` | 设 ACL `{username, role}` |
+| DELETE | `/api/v1/files/<path>/acl/<username>` | 清 ACL |
+| GET | `/api/v1/audit?action=&target=&limit=&offset=` | 审计日志 |
+
 ### 静态页面
 
 `GET /`（控制台 HTML）、`GET /manifest.webmanifest`、`GET /sw.js`、`GET /icon.svg` 不需要 token；控制台里的请求仍然走上面那些需要认证的接口。

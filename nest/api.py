@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import shares, __version__, auth, db, jobs, ops, search, storage, web
+from . import audit, shares, tenants, __version__, auth, db, jobs, ops, search, storage, web
 from .config import MAX_BODY, Config
 
 
@@ -39,6 +39,8 @@ class Request:
     params: Dict[str, str] = field(default_factory=dict)
     token: str = ""
     user: Optional[sqlite3.Row] = None
+    tenant: Optional[sqlite3.Row] = None
+    member_ids: List[int] = field(default_factory=list)
     app_config: Optional[Config] = None
 
 
@@ -77,6 +79,22 @@ def _json_body(request: Request) -> dict:
     if not isinstance(payload, dict):
         raise ApiError(400, "bad_json", "请求体必须是 JSON 对象")
     return payload
+
+
+def _require(conn, request: Request, capability: str, path: str = "") -> str:
+    """检查当前用户在（可选路径的）作用域里有没有这个权限，返回生效角色。"""
+
+    if request.tenant is None or request.user is None:
+        raise ApiError(403, "forbidden", "没有租户上下文")
+    tenant_id = request.tenant["id"]
+    role = (
+        tenants.effective_role(conn, tenant_id, path, request.user["id"])
+        if path
+        else tenants.role_of(conn, tenant_id, request.user["id"])
+    )
+    if not tenants.can(role, capability):
+        raise ApiError(403, "forbidden", "当前角色（%s）不能执行这个操作" % (role or "none"))
+    return role or ""
 
 
 def _token_from(request: Request) -> str:
@@ -182,14 +200,197 @@ def me(conn, request: Request) -> Response:
     )
 
 
+def _user_by_name(conn, username: str):
+    row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    if row is None:
+        raise ApiError(404, "no_user", "没有这个用户：%s" % username)
+    return row
+
+
+def _tenant_payload(conn, tenant, user_id: int) -> dict:
+    return {
+        "id": tenant["id"],
+        "slug": tenant["slug"],
+        "name": tenant["name"],
+        "owner_user_id": tenant["owner_user_id"],
+        "created_at": tenant["created_at"],
+        "role": tenants.role_of(conn, tenant["id"], user_id),
+        "members": tenants.members(conn, tenant["id"]),
+    }
+
+
+@route("POST", r"^/api/v1/tenants$")
+def tenant_create(conn, request: Request) -> Response:
+    payload = _json_body(request)
+    slug = str(payload.get("slug") or payload.get("name") or "").strip()
+    if not slug:
+        raise ApiError(400, "bad_request", "需要 slug 或 name")
+    try:
+        tenant = tenants.create(conn, request.user["id"], slug, str(payload.get("name") or ""))
+    except tenants.TenantError as exc:
+        raise ApiError(409, "tenant_conflict", str(exc))
+    audit.log(conn, tenant["id"], request.user["id"], audit.TENANT_CREATE, tenant["slug"])
+    return json_response(_tenant_payload(conn, tenant, request.user["id"]), status=201)
+
+
+@route("GET", r"^/api/v1/tenants$")
+def tenant_list(conn, request: Request) -> Response:
+    rows = tenants.list_for(conn, request.user["id"])
+    return json_response(
+        {
+            "current": request.tenant["slug"] if request.tenant else "",
+            "tenants": [
+                {"id": row["id"], "slug": row["slug"], "name": row["name"], "role": row["role"]}
+                for row in rows
+            ],
+        }
+    )
+
+
+@route("GET", r"^/api/v1/tenants/(?P<slug>[a-z0-9_-]{1,32})$")
+def tenant_show(conn, request: Request) -> Response:
+    tenant = tenants.get(conn, request.params["slug"])
+    if tenant is None or tenants.role_of(conn, tenant["id"], request.user["id"]) is None:
+        raise ApiError(404, "not_found", "租户不存在")
+    return json_response(_tenant_payload(conn, tenant, request.user["id"]))
+
+
+@route("GET", r"^/api/v1/tenants/(?P<slug>[a-z0-9_-]{1,32})/members$")
+def tenant_members(conn, request: Request) -> Response:
+    tenant = tenants.get(conn, request.params["slug"])
+    if tenant is None or tenants.role_of(conn, tenant["id"], request.user["id"]) is None:
+        raise ApiError(404, "not_found", "租户不存在")
+    return json_response({"tenant": tenant["slug"], "members": tenants.members(conn, tenant["id"])})
+
+
+@route("POST", r"^/api/v1/tenants/(?P<slug>[a-z0-9_-]{1,32})/members$")
+def tenant_member_add(conn, request: Request) -> Response:
+    tenant = tenants.get(conn, request.params["slug"])
+    if tenant is None:
+        raise ApiError(404, "not_found", "租户不存在")
+    role = tenants.role_of(conn, tenant["id"], request.user["id"])
+    if not tenants.can(role, "members"):
+        raise ApiError(403, "forbidden", "需要 admin 或 owner 才能管理成员")
+    payload = _json_body(request)
+    target = _user_by_name(conn, str(payload.get("username") or ""))
+    member_role = str(payload.get("role") or "viewer")
+    try:
+        tenants.add_member(conn, tenant["id"], target["id"], member_role)
+    except tenants.TenantError as exc:
+        raise ApiError(400, "bad_member", str(exc))
+    audit.log(conn, tenant["id"], request.user["id"], audit.TENANT_MEMBER_ADD, target["username"],
+              {"role": member_role})
+    return json_response({"tenant": tenant["slug"], "members": tenants.members(conn, tenant["id"])}, status=201)
+
+
+@route("PATCH", r"^/api/v1/tenants/(?P<slug>[a-z0-9_-]{1,32})/members/(?P<username>[A-Za-z0-9_.-]{2,32})$")
+def tenant_member_set(conn, request: Request) -> Response:
+    tenant = tenants.get(conn, request.params["slug"])
+    if tenant is None:
+        raise ApiError(404, "not_found", "租户不存在")
+    if not tenants.can(tenants.role_of(conn, tenant["id"], request.user["id"]), "members"):
+        raise ApiError(403, "forbidden", "需要 admin 或 owner 才能管理成员")
+    target = _user_by_name(conn, request.params["username"])
+    role = str(_json_body(request).get("role") or "")
+    try:
+        tenants.set_role(conn, tenant["id"], target["id"], role)
+    except tenants.TenantError as exc:
+        raise ApiError(400, "bad_member", str(exc))
+    audit.log(conn, tenant["id"], request.user["id"], audit.TENANT_MEMBER_SET, target["username"],
+              {"role": role})
+    return json_response({"tenant": tenant["slug"], "members": tenants.members(conn, tenant["id"])})
+
+
+@route("DELETE", r"^/api/v1/tenants/(?P<slug>[a-z0-9_-]{1,32})/members/(?P<username>[A-Za-z0-9_.-]{2,32})$")
+def tenant_member_remove(conn, request: Request) -> Response:
+    tenant = tenants.get(conn, request.params["slug"])
+    if tenant is None:
+        raise ApiError(404, "not_found", "租户不存在")
+    if not tenants.can(tenants.role_of(conn, tenant["id"], request.user["id"]), "members"):
+        raise ApiError(403, "forbidden", "需要 admin 或 owner 才能管理成员")
+    target = _user_by_name(conn, request.params["username"])
+    try:
+        removed = tenants.remove_member(conn, tenant["id"], target["id"])
+    except tenants.TenantError as exc:
+        raise ApiError(400, "bad_member", str(exc))
+    if not removed:
+        raise ApiError(404, "not_found", "这个用户不在租户里")
+    audit.log(conn, tenant["id"], request.user["id"], audit.TENANT_MEMBER_REMOVE, target["username"])
+    return Response(status=204)
+
+
+@route("GET", r"^/api/v1/files/(?P<path>.+)/acl$")
+def file_acl_list(conn, request: Request) -> Response:
+    path = unquote(request.params["path"])
+    _require(conn, request, "read", path)
+    return json_response({"path": path, "acl": tenants.acl_entries(conn, request.tenant["id"], path)})
+
+
+@route("PUT", r"^/api/v1/files/(?P<path>.+)/acl$")
+def file_acl_set(conn, request: Request) -> Response:
+    path = unquote(request.params["path"])
+    if not tenants.can(tenants.role_of(conn, request.tenant["id"], request.user["id"]), "acl"):
+        raise ApiError(403, "forbidden", "需要 admin 或 owner 才能设置 ACL")
+    payload = _json_body(request)
+    target = _user_by_name(conn, str(payload.get("username") or ""))
+    role = str(payload.get("role") or "viewer")
+    try:
+        tenants.set_acl(conn, request.tenant["id"], path, target["id"], role)
+    except tenants.TenantError as exc:
+        raise ApiError(400, "bad_acl", str(exc))
+    audit.log(conn, request.tenant["id"], request.user["id"], audit.ACL_SET, path,
+              {"user": target["username"], "role": role})
+    return json_response({"path": path, "acl": tenants.acl_entries(conn, request.tenant["id"], path)})
+
+
+@route("DELETE", r"^/api/v1/files/(?P<path>.+)/acl/(?P<username>[A-Za-z0-9_.-]{2,32})$")
+def file_acl_clear(conn, request: Request) -> Response:
+    path = unquote(request.params["path"])
+    if not tenants.can(tenants.role_of(conn, request.tenant["id"], request.user["id"]), "acl"):
+        raise ApiError(403, "forbidden", "需要 admin 或 owner 才能设置 ACL")
+    target = _user_by_name(conn, request.params["username"])
+    if not tenants.clear_acl(conn, request.tenant["id"], path, target["id"]):
+        raise ApiError(404, "not_found", "没有这条 ACL")
+    audit.log(conn, request.tenant["id"], request.user["id"], audit.ACL_CLEAR, path,
+              {"user": target["username"]})
+    return Response(status=204)
+
+
+@route("GET", r"^/api/v1/audit$")
+def audit_list(conn, request: Request) -> Response:
+    _require(conn, request, "read")
+    try:
+        limit = int(request.query.get("limit", ["50"])[0] or 50)
+        offset = int(request.query.get("offset", ["0"])[0] or 0)
+    except ValueError:
+        raise ApiError(400, "bad_query", "limit / offset 要是整数")
+    entries = audit.query(
+        conn,
+        request.tenant["id"],
+        limit=limit,
+        offset=offset,
+        action=(request.query.get("action", [""])[0] or ""),
+        target=(request.query.get("target", [""])[0] or ""),
+    )
+    return json_response({"entries": entries, "stats": audit.stats(conn, request.tenant["id"])})
+
+
 @route("GET", r"^/api/v1/files$")
 def files_list(conn, request: Request) -> Response:
-    return json_response({"files": storage.list_files(conn, request.user["id"])})
+    _require(conn, request, "read")
+    return json_response(
+        {
+            "tenant": request.tenant["slug"],
+            "role": tenants.role_of(conn, request.tenant["id"], request.user["id"]),
+            "files": storage.list_files(conn, request.user["id"], request.member_ids),
+        }
+    )
 
 
 @route("PUT", r"^/api/v1/files/(?P<path>.+)$")
 def file_put(conn, request: Request) -> Response:
     path = unquote(request.params["path"])
+    _require(conn, request, "write", path)
     result = storage.put_file(
         conn,
         request.app_blobs,
@@ -198,20 +399,28 @@ def file_put(conn, request: Request) -> Response:
         request.body,
         note=unquote(request.headers.get("x-nest-note", "")),
     )
+    audit.log(conn, request.tenant["id"], request.user["id"], audit.FILES_WRITE, path,
+              {"sha": result["sha"], "size": result["size"], "version": result["version"]})
     return json_response(result, status=201)
 
 
 @route("GET", r"^/api/v1/files/(?P<path>.+)/versions$")
 def file_versions(conn, request: Request) -> Response:
     path = unquote(request.params["path"])
-    return json_response({"path": path, "versions": storage.history(conn, request.user["id"], path)})
+    _require(conn, request, "read", path)
+    return json_response(
+        {"path": path, "versions": storage.history(conn, request.user["id"], path, request.member_ids)}
+    )
 
 
 @route("GET", r"^/api/v1/files/(?P<path>.+)$")
 def file_get(conn, request: Request) -> Response:
     path = unquote(request.params["path"])
     version_id = request.query.get("v", [""])[0]
-    _file_row, version = storage.resolve(conn, request.user["id"], path, version_id)
+    _require(conn, request, "read", path)
+    _file_row, version = storage.resolve(
+        conn, request.user["id"], path, version_id, request.member_ids
+    )
     try:
         body = storage.read_blob(request.app_blobs, version["sha"])
     except storage.StorageError as exc:
@@ -231,8 +440,10 @@ def file_get(conn, request: Request) -> Response:
 @route("DELETE", r"^/api/v1/files/(?P<path>.+)$")
 def file_delete(conn, request: Request) -> Response:
     path = unquote(request.params["path"])
-    if not storage.delete_file(conn, request.user["id"], path):
+    _require(conn, request, "delete", path)
+    if not storage.delete_file(conn, request.user["id"], path, request.member_ids):
         raise ApiError(404, "not_found", "文件不存在：%s" % path)
+    audit.log(conn, request.tenant["id"], request.user["id"], audit.FILES_DELETE, path)
     return Response(status=204)
 
 
@@ -241,6 +452,7 @@ def stats(conn, request: Request) -> Response:
     payload = storage.stats(conn, request.app_blobs)
     payload["users"] = auth.user_count(conn)
     payload["schema"] = db.current_version(conn)
+    payload["tenant"] = request.tenant["slug"]
     payload["search"] = search.stats(conn, request.user["id"])
     payload["version"] = __version__
     return json_response(payload)
@@ -267,6 +479,7 @@ def search_files(conn, request: Request) -> Response:
         path=(request.query.get("path", [""])[0] or ""),
         ext=(request.query.get("ext", [""])[0] or ""),
         since=(request.query.get("since", [""])[0] or ""),
+        member_ids=request.member_ids,
     )
     return json_response({"query": query, "count": len(results), "results": results})
 
@@ -420,6 +633,12 @@ class App:
                     if user is None:
                         raise ApiError(401, "unauthorized", "需要一个有效的 token")
                     request.user = user
+                    hint = request.headers.get("x-nest-tenant", "") or request.query.get("tenant", [""])[0]
+                    try:
+                        request.tenant = tenants.resolve(conn, user, hint)
+                    except tenants.TenantError as exc:
+                        raise ApiError(403, "tenant_denied", str(exc))
+                    request.member_ids = tenants.tenant_user_ids(conn, request.tenant["id"])
                 request.app_blobs = self.blobs  # type: ignore[attr-defined]
                 request.app_config = self.config  # type: ignore[attr-defined]
                 response = handler(conn, request)

@@ -262,8 +262,14 @@ def _filter_clause(filters: dict, table: str = "documents"):
     return clauses, params
 
 
-def _lexical(conn, user_id, term_list, limit):
+def _in_clause(ids):
+    ids = [int(item) for item in ids]
+    return "user_id IN (%s)" % ",".join("?" for _ in ids), ids
+
+
+def _lexical(conn, ids, term_list, limit):
     mode = ensure(conn)
+    clause, params = _in_clause(ids)
     if not term_list:
         return []
     if mode == "fts":
@@ -271,9 +277,9 @@ def _lexical(conn, user_id, term_list, limit):
         try:
             rows = conn.execute(
                 "SELECT doc_fts.path AS path, bm25(doc_fts) AS score "
-                "FROM doc_fts WHERE doc_fts MATCH ? AND user_id = ? "
+                "FROM doc_fts WHERE doc_fts MATCH ? AND " + clause + " "
                 "ORDER BY score LIMIT ?",
-                (expression, user_id, limit),
+                [expression] + params + [limit],
             ).fetchall()
         except sqlite3.OperationalError:
             return []
@@ -281,20 +287,21 @@ def _lexical(conn, user_id, term_list, limit):
     pattern = "%" + term_list[0] + "%"
     rows = conn.execute(
         "SELECT path, 0.0 AS score FROM doc_terms "
-        "WHERE user_id = ? AND terms LIKE ? ORDER BY path LIMIT ?",
-        (user_id, pattern, limit),
+        "WHERE " + clause + " AND terms LIKE ? ORDER BY path LIMIT ?",
+        params + [pattern, limit],
     ).fetchall()
     return [(row["path"], 0.5) for row in rows]
 
 
-def _vector_scores(conn, user_id, query, filters, limit):
+def _vector_scores(conn, ids, query, filters, limit):
     query_vector = embed(query)
     clauses, params = _filter_clause(filters, "d")
+    scope, scope_params = _in_clause(ids)
     sql = "SELECT d.path AS path, v.data AS data FROM documents d JOIN doc_vectors v " \
-          "ON v.user_id = d.user_id AND v.path = d.path WHERE d.user_id = ?"
+          "ON v.user_id = d.user_id AND v.path = d.path WHERE d." + scope
     if clauses:
         sql += " AND " + " AND ".join(clauses)
-    rows = conn.execute(sql, [user_id] + params).fetchall()
+    rows = conn.execute(sql, scope_params + params).fetchall()
     scored = []
     for row in rows:
         try:
@@ -316,6 +323,7 @@ def search(
     path: str = "",
     ext: str = "",
     since: str = "",
+    member_ids=None,
 ) -> list:
     query = (query or "").strip()
     if not query and not (path or ext or since):
@@ -327,9 +335,10 @@ def search(
     filters["since"] = filters["since"] or since
     ensure(conn)
     term_list = terms(text)
+    ids = member_ids or [user_id]
 
-    lexical = _lexical(conn, user_id, term_list, CANDIDATES) if mode in ("hybrid", "fts") else []
-    vectors = _vector_scores(conn, user_id, text, filters, CANDIDATES) if mode in ("hybrid", "vector") else []
+    lexical = _lexical(conn, ids, term_list, CANDIDATES) if mode in ("hybrid", "fts") else []
+    vectors = _vector_scores(conn, ids, text, filters, CANDIDATES) if mode in ("hybrid", "vector") else []
 
     if mode == "fts":
         ranked = [(path_, 0.6 * score) for path_, score in lexical]
@@ -350,14 +359,17 @@ def search(
         clauses, params = _filter_clause(filters, "d")
         allowed = set()
         if clauses:
-            sql = "SELECT path FROM documents d WHERE d.user_id = ? AND " + " AND ".join(clauses)
-            allowed = {row["path"] for row in conn.execute(sql, [user_id] + params).fetchall()}
+            scope, scope_params = _in_clause(ids)
+            sql = "SELECT path FROM documents d WHERE d." + scope + " AND " + " AND ".join(clauses)
+            allowed = {row["path"] for row in conn.execute(sql, scope_params + params).fetchall()}
             ranked = [(path_, score) for path_, score in ranked if path_ in allowed]
 
     results = []
     for path_, score in ranked[:limit]:
+        scope, scope_params = _in_clause(ids)
         body_row = conn.execute(
-            "SELECT body FROM documents WHERE user_id = ? AND path = ?", (user_id, path_)
+            "SELECT body FROM documents WHERE " + scope + " AND path = ? ORDER BY updated_at DESC LIMIT 1",
+            scope_params + [path_],
         ).fetchone()
         body = body_row["body"] if body_row else ""
         results.append(

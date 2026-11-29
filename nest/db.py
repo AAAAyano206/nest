@@ -11,7 +11,7 @@ import sqlite3
 from pathlib import Path
 from typing import List, Tuple
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 class DbError(RuntimeError):
@@ -141,6 +141,63 @@ MIGRATIONS: List[Tuple[int, List[str]]] = [
             )
             """,
             "CREATE INDEX IF NOT EXISTS shares_user ON shares(user_id, created_at DESC)",
+        ],
+    ),
+    (
+        5,
+        [
+            """
+            CREATE TABLE IF NOT EXISTS tenants (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slug TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS tenant_members (
+                tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                role TEXT NOT NULL DEFAULT 'viewer',
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, user_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS tenant_members_user ON tenant_members(user_id)",
+            """
+            CREATE TABLE IF NOT EXISTS file_acl (
+                tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                role TEXT NOT NULL DEFAULT 'viewer',
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, path, user_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id INTEGER,
+                user_id INTEGER,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS audit_tenant_created ON audit_log(tenant_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS audit_action ON audit_log(action, created_at DESC)",
+            # 每个已有用户一个个人租户 + owner 成员身份
+            """
+            INSERT INTO tenants (slug, name, owner_user_id, created_at)
+            SELECT u.username, u.username, u.id, u.created_at FROM users u
+            WHERE NOT EXISTS (SELECT 1 FROM tenants t WHERE t.owner_user_id = u.id)
+            """,
+            """
+            INSERT OR IGNORE INTO tenant_members (tenant_id, user_id, role, created_at)
+            SELECT t.id, t.owner_user_id, 'owner', t.created_at FROM tenants t
+            """,
         ],
     ),
 ]

@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.8.0 — 2026-11-29
+
+多租户、RBAC 与审计。
+
+- schema v5：`tenants`、`tenant_members`、`file_acl`、`audit_log`，老用户自动获得个人租户
+- 四级角色 owner / admin / editor / viewer，能力表集中在 `nest/tenants.py`
+- 租户内按成员集合聚合读取；写入、删除、分享按角色判断，路径级 ACL 可以单独提权
+- 审计：文件写/删、分享、成员变更、ACL 变更、任务入队全部落库，`GET /api/v1/audit` 可查
+- API：`/api/v1/tenants*`、`/files/<path>/acl`、`/api/v1/audit`
+- CLI：`nest tenant list|create|members|add|role|remove|acl`、`nest audit`，全局 `--tenant`
+
 ## v0.7.0 — 2026-11-29
 
 检索升级 + 分享链接。

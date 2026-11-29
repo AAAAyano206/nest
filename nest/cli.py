@@ -55,11 +55,96 @@ def _local_config(args):
     return load_config(getattr(args, "home", "") or "").ensure()
 
 
+def _tenant(args) -> str:
+    return getattr(args, "tenant", "") or ""
+
+
 def _client(args) -> NestClient:
     token = _token(args)
     if not token:
         raise CliError("还没有 token，先 `nest login 用户名`，或者设 NEST_TOKEN")
-    return NestClient(getattr(args, "url", "") or DEFAULT_URL, token=token)
+    return NestClient(getattr(args, "url", "") or DEFAULT_URL, token=token, tenant=_tenant(args))
+
+
+def cmd_tenant(args) -> int:
+    client = _client(args)
+    action = getattr(args, "tenant_command", "") or "list"
+    tenant = _tenant(args)
+    if action == "list":
+        data = client.tenants(tenant=tenant)
+        if args.json:
+            _print(data, True)
+        else:
+            for item in data["tenants"]:
+                mark = "*" if item["slug"] == data.get("current") else " "
+                print("%s %-20s %-8s %s" % (mark, item["slug"], item["role"], item["name"]))
+        return 0
+    if action == "create":
+        data = client.create_tenant(args.slug, args.name)
+        print("租户 %s 建好了（你是 owner）" % data["slug"])
+        return 0
+    if action == "members":
+        data = client.members(args.slug)
+        if args.json:
+            _print(data, True)
+        else:
+            for item in data["members"]:
+                print("%-20s %-8s %s" % (item["username"], item["role"], item["created_at"]))
+        return 0
+    if action == "add":
+        data = client.add_member(args.slug, args.username, args.role)
+        print("已把 %s 加进 %s（%s）" % (args.username, args.slug, args.role))
+        return 0
+    if action == "role":
+        client.set_member_role(args.slug, args.username, args.role)
+        print("%s 在 %s 里的角色改成 %s" % (args.username, args.slug, args.role))
+        return 0
+    if action == "remove":
+        client.remove_member(args.slug, args.username)
+        print("已把 %s 移出 %s" % (args.username, args.slug))
+        return 0
+    if action == "acl":
+        if args.list:
+            data = client.acl(args.path, tenant=args.slug or tenant)
+            if args.json:
+                _print(data, True)
+            else:
+                for item in data["acl"]:
+                    print("%-24s %-8s %s" % (item["path"], item["role"], item["username"]))
+            return 0
+        if args.clear:
+            client.clear_acl(args.path, args.clear, tenant=args.slug or tenant)
+            print("已清掉 %s 在 %s 上的 ACL" % (args.clear, args.path))
+            return 0
+        if not args.username:
+            raise CliError("要给 --user 或 --clear")
+        client.set_acl(args.path, args.username, args.role, tenant=args.slug or tenant)
+        print("已授权 %s 在 %s 上可以 %s" % (args.username, args.path, args.role))
+        return 0
+    raise CliError("未知的 tenant 子命令")
+
+
+def cmd_audit(args) -> int:
+    client = _client(args)
+    data = client.audit(
+        tenant=_tenant(args), limit=args.limit, action=args.action, target=args.target
+    )
+    if args.json:
+        _print(data, True)
+        return 0
+    for entry in data["entries"]:
+        print(
+            "%s  %-18s %-10s %s %s"
+            % (
+                entry["created_at"],
+                entry["action"],
+                entry["username"] or "-",
+                entry["target"],
+                entry["detail"],
+            )
+        )
+    print("— 共 %d 条（本站合计）" % data["stats"]["total"])
+    return 0
 
 
 def _password(args, prompt: str = "口令：") -> str:
@@ -559,6 +644,7 @@ def build_parser() -> argparse.ArgumentParser:
     output.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="输出 JSON")
 
     sub = parser.add_subparsers(dest="command")
+    parser.add_argument("--tenant", default="", help="租户 slug（默认个人租户）")
     sub.add_parser("init", parents=[output], help="初始化数据目录").set_defaults(func=cmd_init)
 
     serve_parser = sub.add_parser("serve", parents=[output], help="启动 HTTP 服务")
@@ -587,6 +673,45 @@ def build_parser() -> argparse.ArgumentParser:
     login.set_defaults(func=cmd_login)
 
     sub.add_parser("logout", parents=[output], help="登出并删除本地 token").set_defaults(func=cmd_logout)
+
+    tenant = sub.add_parser("tenant", parents=[output], help="租户、成员与文件 ACL")
+    tenant_sub = tenant.add_subparsers(dest="tenant_command")
+    tenant_sub.add_parser("list", parents=[output], help="列出我所在的租户").set_defaults(func=cmd_tenant)
+    tenant_create = tenant_sub.add_parser("create", parents=[output], help="新建租户")
+    tenant_create.add_argument("slug")
+    tenant_create.add_argument("--name", default="")
+    tenant_create.set_defaults(func=cmd_tenant)
+    tenant_members = tenant_sub.add_parser("members", parents=[output], help="看成员")
+    tenant_members.add_argument("slug")
+    tenant_members.set_defaults(func=cmd_tenant)
+    tenant_add = tenant_sub.add_parser("add", parents=[output], help="把用户加进租户")
+    tenant_add.add_argument("slug")
+    tenant_add.add_argument("username")
+    tenant_add.add_argument("--role", default="viewer", choices=["admin", "editor", "viewer"])
+    tenant_add.set_defaults(func=cmd_tenant)
+    tenant_role = tenant_sub.add_parser("role", parents=[output], help="改成员角色")
+    tenant_role.add_argument("slug")
+    tenant_role.add_argument("username")
+    tenant_role.add_argument("role", choices=["owner", "admin", "editor", "viewer"])
+    tenant_role.set_defaults(func=cmd_tenant)
+    tenant_remove = tenant_sub.add_parser("remove", parents=[output], help="把成员移出租户")
+    tenant_remove.add_argument("slug")
+    tenant_remove.add_argument("username")
+    tenant_remove.set_defaults(func=cmd_tenant)
+    tenant_acl = tenant_sub.add_parser("acl", parents=[output], help="单条路径的 ACL")
+    tenant_acl.add_argument("path")
+    tenant_acl.add_argument("--user", dest="username", default="")
+    tenant_acl.add_argument("--role", default="editor")
+    tenant_acl.add_argument("--list", action="store_true")
+    tenant_acl.add_argument("--clear", default="")
+    tenant_acl.add_argument("--slug", default="")
+    tenant_acl.set_defaults(func=cmd_tenant)
+
+    audit_parser = sub.add_parser("audit", parents=[output], help="审计日志")
+    audit_parser.add_argument("-n", "--limit", type=int, default=30)
+    audit_parser.add_argument("--action", default="")
+    audit_parser.add_argument("--target", default="")
+    audit_parser.set_defaults(func=cmd_audit)
 
     upload = sub.add_parser("upload", parents=[output], help="上传文件")
     upload.add_argument("path", help="本地文件，- 表示 stdin")
