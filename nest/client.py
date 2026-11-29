@@ -107,12 +107,35 @@ class NestClient:
     def stats(self):
         return self.request("GET", "/api/v1/stats")
 
-    def search(self, query: str, limit: int = 20):
+    def share(self, path: str, ttl_hours: int = 168, one_time: bool = False):
         from urllib.parse import quote
 
         return self.request(
-            "GET", "/api/v1/search?q=%s&limit=%d" % (quote(query, safe=""), int(limit))
+            "POST",
+            "/api/v1/files/%s/share" % quote(path, safe="/"),
+            body={"ttl_hours": int(ttl_hours), "one_time": bool(one_time)},
         )
+
+    def shares(self):
+        return self.request("GET", "/api/v1/shares")
+
+    def unshare(self, token: str):
+        return self.request("DELETE", "/api/v1/shares/%s" % token)
+
+    def search(self, query: str, limit: int = 20, mode: str = "hybrid",
+               path: str = "", ext: str = "", since: str = ""):
+        from urllib.parse import quote
+
+        params = ["q=%s" % quote(query, safe=""), "limit=%d" % int(limit)]
+        if mode and mode != "hybrid":
+            params.append("mode=%s" % mode)
+        if path:
+            params.append("path=%s" % quote(path, safe=""))
+        if ext:
+            params.append("ext=%s" % quote(ext, safe=""))
+        if since:
+            params.append("since=%s" % quote(since, safe=""))
+        return self.request("GET", "/api/v1/search?" + "&".join(params))
 
     def changes(self, since: int = 0, limit: int = 500):
         return self.request("GET", "/api/v1/changes?since=%d&limit=%d" % (since, limit))

@@ -175,6 +175,16 @@ Prometheus 文本格式，不需要 token。包含 `nest_up`、`nest_uptime_seco
 
 `GET /`（控制台 HTML）、`GET /manifest.webmanifest`、`GET /sw.js`、`GET /icon.svg` 不需要 token；控制台里的请求仍然走上面那些需要认证的接口。
 
+### 分享
+
+- `POST /api/v1/files/<path>/share`，body `{ttl_hours, one_time}` → 201 `{token, url, expires_at, one_time}`
+- `GET /api/v1/shares` → `{count, shares[]}`
+- `DELETE /api/v1/shares/<token>` → 204
+- `GET /s/<token>`（公开）下载页；`GET /s/<token>/raw`（公开）文件本体
+- 失效：过期 → 410；一次性已用 → 410；不存在 → 404
+
+搜索的 `q` 支持 `path:` / `ext:` / `since:` 前缀，也可以直接用同名 query 参数；`mode` 取 `hybrid|fts|vector`。
+
 ## 约定
 
 - 路径是相对路径，禁止 `..`、绝对路径与控制字符，最长 1024。

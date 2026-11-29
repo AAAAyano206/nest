@@ -101,3 +101,43 @@ def _conn(app):
     from nest import db
 
     return db.open_db(app.config.home)
+
+
+def test_vector_mode_and_filters(app, account):
+    _upload(app, account, "docs/a.md", "备份与恢复的说明".encode("utf-8"))
+    _upload(app, account, "docs/b.py", b"def backup(): pass\n")
+    conn = _conn(app)
+    uid = account["id"]
+
+    vector_hits = search.search(conn, uid, "备份恢复", mode="vector")
+    assert [row["path"] for row in vector_hits] == ["docs/a.md"]
+
+    only_py = search.search(conn, uid, "backup", ext="py")
+    assert [row["path"] for row in only_py] == ["docs/b.py"]
+
+    only_docs = search.search(conn, uid, "备份", path="docs/a")
+    assert [row["path"] for row in only_docs] == ["docs/a.md"]
+
+    assert search.search(conn, uid, "备份", since="2999-01-01") == []
+
+    parsed_terms, parsed_filters = search.parse_query("path:docs ext:md since:2026-01-01 备份")
+    assert parsed_terms == "备份"
+    assert parsed_filters == {"path": "docs", "ext": "md", "since": "2026-01-01"}
+
+    payload = payload_of(call(app, "GET", "/api/v1/search?q=备份&mode=vector", account["token"]))
+    assert payload["count"] >= 1
+    bad = call(app, "GET", "/api/v1/search?q=备份&mode=nope", account["token"])
+    assert bad.status == 400
+
+
+def test_vectors_backfilled_for_old_documents(app, account):
+    _upload(app, account, "notes.md", "旧的文档没有向量".encode("utf-8"))
+    conn = _conn(app)
+    uid = account["id"]
+    conn.execute("DELETE FROM doc_vectors")
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) AS n FROM doc_vectors").fetchone()["n"] == 0
+
+    search.search(conn, uid, "旧的文档")
+    assert conn.execute("SELECT COUNT(*) AS n FROM doc_vectors").fetchone()["n"] == 1
+    assert search.stats(conn, uid)["vectors"] == 1

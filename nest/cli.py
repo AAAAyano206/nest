@@ -197,7 +197,9 @@ def cmd_ls(args) -> int:
 
 
 def cmd_search(args) -> int:
-    payload = _client(args).search(args.query, args.limit)
+    payload = _client(args).search(
+        args.query, args.limit, mode=args.mode, path=args.path, ext=args.ext, since=args.since
+    )
     results = payload.get("results") or []
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -209,6 +211,38 @@ def cmd_search(args) -> int:
         print(row["path"])
         print("    %s" % row["snippet"])
     print("共 %d 个结果" % len(results))
+    return 0
+
+
+def cmd_share(args) -> int:
+    payload = _client(args).share(args.path, args.ttl, args.one_time)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    base = args.url.rstrip("/")
+    print("分享链接：%s%s" % (base, payload["url"]))
+    print("过期时间：%s%s" % (payload["expires_at"], "（一次性）" if payload["one_time"] else ""))
+    return 0
+
+
+def cmd_shares(args) -> int:
+    payload = _client(args).shares()
+    rows = payload.get("shares") or []
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        print("还没有分享链接")
+        return 0
+    for row in rows:
+        print("%s  %s  %s  %d 次" % (
+            row["token"][:12], row["path"], row["expires_at"] or "不过期", row["uses"]))
+    return 0
+
+
+def cmd_unshare(args) -> int:
+    _client(args).unshare(args.token)
+    print("已撤销 %s" % args.token)
     return 0
 
 
@@ -565,7 +599,25 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser = sub.add_parser("search", parents=[output], help="按内容搜文件")
     search_parser.add_argument("query", help="搜索词")
     search_parser.add_argument("-n", "--limit", type=int, default=20, help="最多返回多少条")
+    search_parser.add_argument("--mode", choices=("hybrid", "fts", "vector"), default="hybrid",
+                               help="hybrid（默认）/ fts 只走词法 / vector 只走向量")
+    search_parser.add_argument("--path", default="", help="只看某个路径前缀")
+    search_parser.add_argument("--ext", default="", help="只看某种扩展名")
+    search_parser.add_argument("--since", default="", help="只看这个时间之后更新的（YYYY-MM-DD）")
     search_parser.set_defaults(func=cmd_search)
+
+    share_parser = sub.add_parser("share", parents=[output], help="生成限时分享链接")
+    share_parser.add_argument("path")
+    share_parser.add_argument("--ttl", type=int, default=168, help="有效小时数（默认 168 = 7 天）")
+    share_parser.add_argument("--one-time", action="store_true", help="下载一次后失效")
+    share_parser.set_defaults(func=cmd_share)
+
+    shares_parser = sub.add_parser("shares", parents=[output], help="列出分享链接")
+    shares_parser.set_defaults(func=cmd_shares)
+
+    unshare_parser = sub.add_parser("unshare", parents=[output], help="撤销分享链接")
+    unshare_parser.add_argument("token")
+    unshare_parser.set_defaults(func=cmd_unshare)
 
     get = sub.add_parser("get", parents=[output], help="下载文件")
     get.add_argument("path")

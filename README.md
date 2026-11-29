@@ -30,7 +30,8 @@
 | 备份 | `nest backup out.tar.gz` / `nest restore out.tar.gz`，整包搬走 db + blobs |
 | 网页控制台 | 浏览器里管理文件、搜索、跑任务、看统计；带 manifest 与 service worker，可「添加到主屏幕」 |
 | 后台任务 | 服务端小 worker：`index.reindex` / `blob.verify` / `storage.gc`，失败退避重试，进度可查 |
-| 内容检索 | 文本文件入库时建索引，`nest search 关键词` 按内容找文件；英文按词、中文按二字组 |
+| 内容检索 | 文本文件入库时同时建 FTS5 词法索引和 256 维哈希向量，默认混合排序；支持 `path:` / `ext:` / `since:` 过滤 |
+| 分享 | `nest share` 生成限时 / 一次性链接，拿到链接的人不用账号就能下载 |
 | 单测 | 纯标准库 + pytest，不依赖外部服务 |
 
 ## 架构
@@ -115,6 +116,45 @@ nest search 冲突                # 按内容搜（文本文件会自动建索�
 页面是单文件前端，没有构建步骤；带 `manifest.webmanifest` 与 `sw.js`，Safari/Chrome 里可以「添加到主屏幕」当小应用用。
 `/?tab=jobs` 之类的深链会直接打开对应标签。
 
+## 检索
+
+文本文件（Markdown、代码、日志、CSV……）上传时就会建两种索引：
+
+- **词法**：SQLite FTS5，英文按词、中文按「单字 + 相邻二字组」，`bm25()` 打分
+- **向量**：256 维哈希词袋（`blake2b` 分桶 ±1、`1+log(tf)` 加权、L2 归一化）
+
+默认 `hybrid`：`0.6 × 词法名次分 + 0.4 × 余弦`，两边都找不到就返回空。
+
+```bash
+nest search 冲突                     # 混合
+nest search 预算 --mode fts          # 只看词法
+nest search 备份 --mode vector       # 只看向量
+nest search "path:docs ext:md 去重"  # 字段过滤也可以写进查询
+```
+
+200 篇 / 266 KB 的语料（`tools/bench_search.py --docs 200`）：
+
+| 模式 | p50 | p95 |
+| --- | --- | --- |
+| hybrid | 2.6 ms | 3.0 ms |
+| fts | 0.7 ms | 0.8 ms |
+| vector | 2.2 ms | 2.5 ms |
+
+1000 篇 / 1.3 MB 时分别是 13.9 / 2.9 / 11.3 ms p50（入库 p50 0.9 ms）。
+
+## 分享
+
+```bash
+nest share docs/report.md --ttl 24             # 24 小时后过期
+nest share docs/report.md --one-time           # 下载一次就失效
+nest shares                                    # 列出所有链接
+nest unshare <token>                           # 立刻撤销
+```
+
+链接形如 `http://127.0.0.1:8780/s/<token>`，打开是一个下载页；`/s/<token>/raw` 是文件本体。
+拿到链接的人不需要账号，但链接就是凭证——别发到公开的地方。
+过期、一次性、撤销三种失效方式都在服务端校验。
+
 ## 后台任务
 
 服务端 `nest serve` 启动时会带一个后台 worker。可以把耗时的事排成任务：
@@ -151,7 +191,9 @@ nest jobs cancel <id>          # 取消还没开始的任务
 | `nest stats` / `status` | 服务端统计 / 连通性与登录态 |
 | `nest sync <目录> [--dry-run] [--delete]` | 增量同步一个目录 |
 | `nest changes [--since]` / `watch` | 看变更日志 / 盯事件流 |
-| `nest search <词> [-n]` | 按文件内容搜索（中文二字词也可以） |
+| `nest search <词> [-n] [--mode] [--path/--ext/--since]` | 混合检索（也可靠 `path:docs ext:md` 写在查询里） |
+| `nest share <路径> [--ttl 小时] [--one-time]` | 生成分享链接 |
+| `nest shares` / `unshare <token>` | 列出 / 撤销分享链接 |
 | `nest jobs [enqueue/show/cancel/kinds]` | 后台任务：排队、查看、取消 |
 | `nest migrate` / `gc [--apply]` | 迁移 schema / 清理孤儿 blob |
 | `nest passwd <名字>` | 改口令 |

@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.0 — 2026-11-29
+
+检索升级 + 分享链接。
+
+- 检索：FTS5 词法 + 256 维哈希向量，`hybrid|fts|vector` 三种模式，`path:` / `ext:` / `since:` 过滤
+- `tools/bench_search.py` 基准脚本；200 篇 hybrid p50 2.6 ms，1000 篇 13.9 ms
+- 分享：`POST /files/<path>/share`、`GET /shares`、`DELETE /shares/<token>`，公开下载页 `/s/<token>`
+- CLI：`nest share` / `shares` / `unshare`，支持 `--ttl` 与 `--one-time`
+- 老库的文档会自动补算向量（首次检索时回填）
+
+
 ## v0.6.0 — 2026-11-29
 
 运维。

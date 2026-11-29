@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, auth, db, jobs, ops, search, storage, web
+from . import shares, __version__, auth, db, jobs, ops, search, storage, web
 from .config import MAX_BODY, Config
 
 
@@ -255,7 +255,19 @@ def search_files(conn, request: Request) -> Response:
         limit = int(request.query.get("limit", ["20"])[0] or 20)
     except ValueError:
         raise ApiError(400, "bad_query", "limit 要是整数")
-    results = search.search(conn, request.user["id"], query, limit)
+    mode = (request.query.get("mode", ["hybrid"])[0] or "hybrid").lower()
+    if mode not in ("hybrid", "fts", "vector"):
+        raise ApiError(400, "bad_query", "mode 只能是 hybrid、fts 或 vector")
+    results = search.search(
+        conn,
+        request.user["id"],
+        query,
+        limit,
+        mode=mode,
+        path=(request.query.get("path", [""])[0] or ""),
+        ext=(request.query.get("ext", [""])[0] or ""),
+        since=(request.query.get("since", [""])[0] or ""),
+    )
     return json_response({"query": query, "count": len(results), "results": results})
 
 
@@ -554,3 +566,107 @@ def serve_in_thread(config: Config):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread
+
+SHARE_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%(name)s · nest</title>
+<style>
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       background:#0d1017;color:#e6e9ef;display:flex;min-height:100vh;align-items:center;justify-content:center}
+  .card{background:#161a23;border:1px solid #262c3a;border-radius:18px;padding:34px 38px;max-width:420px;width:90%%}
+  h1{font-size:17px;margin:0 0 6px;word-break:break-all}
+  p{margin:0 0 18px;color:#98a2b3;font-size:13px}
+  a{display:block;text-align:center;background:#4c8dff;color:#fff;text-decoration:none;
+    padding:12px 16px;border-radius:10px;font-weight:600}
+  small{display:block;margin-top:14px;color:#5f6b7d;font-size:12px}
+</style></head><body><div class="card">
+<h1>%(name)s</h1><p>%(size)s · 由 nest 分享</p>
+<a href="/s/%(token)s/raw">下载文件</a><small>%(hint)s</small></div></body></html>"""
+
+
+def _share_page(token: str, row) -> str:
+    name = row["path"].rsplit("/", 1)[-1]
+    size = "%d B" % row["size"] if row["size"] < 1024 else "%.1f KB" % (row["size"] / 1024.0)
+    hint = "一次性链接，下载后失效" if row["one_time"] else "过期时间：%s" % (row["expires_at"] or "不过期")
+    return SHARE_PAGE % {"name": name, "size": size, "token": token, "hint": hint}
+
+
+@route("POST", r"^/api/v1/files/(?P<path>.+)/share$")
+def create_share(conn, request: Request) -> Response:
+    payload = _json_body(request)
+    try:
+        ttl = int(payload.get("ttl_hours", shares.DEFAULT_TTL_HOURS) or shares.DEFAULT_TTL_HOURS)
+    except (TypeError, ValueError):
+        raise ApiError(400, "bad_request", "ttl_hours 要是整数")
+    one_time = bool(payload.get("one_time", False))
+    try:
+        record = shares.create(conn, request.user["id"], request.params["path"], ttl, one_time)
+    except (shares.ShareError, storage.StorageError) as error:
+        raise ApiError(404, "not_found", str(error))
+    return json_response(
+        {
+            "token": record["token"],
+            "path": record["path"],
+            "url": "/s/" + record["token"],
+            "expires_at": record["expires_at"],
+            "one_time": record["one_time"],
+        },
+        status=201,
+    )
+
+
+@route("GET", r"^/api/v1/shares$")
+def list_shares(conn, request: Request) -> Response:
+    rows = shares.listing(conn, request.user["id"])
+    for row in rows:
+        row["url"] = "/s/" + row["token"]
+    return json_response({"count": len(rows), "shares": rows})
+
+
+@route("DELETE", r"^/api/v1/shares/(?P<token>[A-Za-z0-9_-]+)$")
+def revoke_share(conn, request: Request) -> Response:
+    if not shares.revoke(conn, request.user["id"], request.params["token"]):
+        raise ApiError(404, "not_found", "没有这个分享链接")
+    return Response(status=204)
+
+
+@route("GET", r"^/s/(?P<token>[A-Za-z0-9_-]+)/raw$", auth_required=False)
+def share_raw(conn, request: Request) -> Response:
+    try:
+        target = shares.redeem(conn, request.params["token"])
+    except shares.ShareError as error:
+        status = 404 if "不存在" in str(error) else 410
+        raise ApiError(status, "share_unusable", str(error))
+    try:
+        file_row, version = storage.resolve(conn, target["user_id"], target["path"], target["version_id"])
+        data = storage.read_blob(request.app_config.blobs_dir, version["sha"])
+    except (storage.StorageError, FileNotFoundError):
+        raise ApiError(404, "not_found", "文件已经不在了")
+    name = target["path"].rsplit("/", 1)[-1]
+    return Response(
+        body=data,
+        content_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="%s"' % name.replace('"', "")},
+    )
+
+
+@route("GET", r"^/s/(?P<token>[A-Za-z0-9_-]+)$", auth_required=False)
+def share_page(conn, request: Request) -> Response:
+    row = shares.get(conn, request.params["token"])
+    if row is None:
+        raise ApiError(404, "not_found", "链接不存在")
+    file_row = storage.get_file(conn, row["user_id"], row["path"])
+    if file_row is None:
+        raise ApiError(410, "gone", "文件已经不在了")
+    version = storage.resolve(conn, row["user_id"], row["path"], row["version_id"])[1]
+    view = {
+        "path": row["path"],
+        "size": version["size"],
+        "one_time": row["one_time"],
+        "expires_at": row["expires_at"],
+    }
+    return Response(
+        body=_share_page(request.params["token"], view).encode("utf-8"),
+        content_type="text/html; charset=utf-8",
+    )
