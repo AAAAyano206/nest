@@ -1,0 +1,244 @@
+"""内容寻址存储 + 文件版本。
+
+blob 按 sha256 存一次；文件只是「路径 → 当前版本」的指针，
+每次上传都追加一个版本，旧版本照样能取回来。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import posixpath
+import sqlite3
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from .db import now
+
+
+class StorageError(RuntimeError):
+    """路径或内容不合法的时候抛这个。"""
+
+
+def normalize_path(path: str) -> str:
+    if not path or not str(path).strip():
+        raise StorageError("路径不能为空")
+    raw = str(path).replace("\\", "/").strip()
+    if raw.startswith("/"):
+        raise StorageError("路径要相对路径，不能以 / 开头")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise StorageError("路径里不能有 ..")
+    if not parts:
+        raise StorageError("路径不能为空")
+    cleaned = posixpath.join(*parts)
+    if len(cleaned) > 1024:
+        raise StorageError("路径太长了")
+    if any(ord(ch) < 32 for ch in cleaned):
+        raise StorageError("路径里不能有控制字符")
+    return cleaned
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def blob_path(blobs_dir: Path, sha: str) -> Path:
+    return Path(blobs_dir) / sha[:2] / sha[2:4] / sha
+
+
+def ensure_blob(blobs_dir: Path, data: bytes) -> str:
+    """把内容写进 blobs（已存在就直接返回 sha）。"""
+
+    sha = sha256_bytes(data)
+    target = blob_path(blobs_dir, sha)
+    if target.exists() and target.stat().st_size == len(data):
+        return sha
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".tmp-")
+    try:
+        with os.fdopen(handle, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return sha
+
+
+def read_blob(blobs_dir: Path, sha: str) -> bytes:
+    path = blob_path(blobs_dir, sha)
+    if not path.exists():
+        raise StorageError("blob %s 不见了，试试 nest fsck" % sha[:12])
+    return path.read_bytes()
+
+
+def put_file(
+    conn: sqlite3.Connection,
+    blobs_dir: Path,
+    user_id: int,
+    path: str,
+    data: bytes,
+    note: str = "",
+) -> dict:
+    path = normalize_path(path)
+    sha = ensure_blob(blobs_dir, data)
+    size = len(data)
+    stamp = now()
+    version_id = uuid.uuid4().hex
+    with conn:
+        conn.execute(
+            "INSERT INTO blobs (sha, size, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(sha) DO NOTHING",
+            (sha, size, stamp),
+        )
+        row = conn.execute(
+            "SELECT * FROM files WHERE user_id = ? AND path = ?", (user_id, path)
+        ).fetchone()
+        if row is None:
+            cursor = conn.execute(
+                "INSERT INTO files (user_id, path, current_version, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (user_id, path, version_id, stamp, stamp),
+            )
+            file_id = cursor.lastrowid
+        else:
+            file_id = row["id"]
+            conn.execute(
+                "UPDATE files SET current_version = ?, updated_at = ? WHERE id = ?",
+                (version_id, stamp, file_id),
+            )
+        conn.execute(
+            "INSERT INTO versions (id, file_id, sha, size, note, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (version_id, file_id, sha, size, note, stamp),
+        )
+    return {"path": path, "sha": sha, "size": size, "version": version_id, "created_at": stamp}
+
+
+def get_file(conn: sqlite3.Connection, user_id: int, path: str) -> Optional[sqlite3.Row]:
+    try:
+        path = normalize_path(path)
+    except StorageError:
+        return None
+    return conn.execute(
+        "SELECT * FROM files WHERE user_id = ? AND path = ?", (user_id, path)
+    ).fetchone()
+
+
+def current_version(conn: sqlite3.Connection, file_id: int) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        "SELECT v.* FROM versions v JOIN files f ON f.current_version = v.id WHERE f.id = ?",
+        (file_id,),
+    ).fetchone()
+
+
+def resolve(
+    conn: sqlite3.Connection, user_id: int, path: str, version_id: str = ""
+) -> tuple:
+    """返回 (file_row, version_row)；找不到就抛错。"""
+
+    file_row = get_file(conn, user_id, path)
+    if file_row is None:
+        raise StorageError("文件不存在：%s" % path)
+    if version_id:
+        version = conn.execute(
+            "SELECT * FROM versions WHERE file_id = ? AND id LIKE ?",
+            (file_row["id"], version_id + "%"),
+        ).fetchone()
+        if version is None:
+            raise StorageError("版本不存在：%s" % version_id)
+        return file_row, version
+    version = current_version(conn, file_row["id"])
+    if version is None:
+        raise StorageError("文件没有内容：%s" % path)
+    return file_row, version
+
+
+def list_files(conn: sqlite3.Connection, user_id: int) -> list:
+    rows = conn.execute(
+        """
+        SELECT f.path, f.updated_at, v.sha, v.size, v.id AS version,
+               (SELECT COUNT(*) FROM versions v2 WHERE v2.file_id = f.id) AS versions
+        FROM files f
+        LEFT JOIN versions v ON v.id = f.current_version
+        WHERE f.user_id = ?
+        ORDER BY f.path
+        """,
+        (user_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def history(conn: sqlite3.Connection, user_id: int, path: str) -> list:
+    file_row = get_file(conn, user_id, path)
+    if file_row is None:
+        raise StorageError("文件不存在：%s" % path)
+    rows = conn.execute(
+        "SELECT id, sha, size, note, created_at FROM versions "
+        "WHERE file_id = ? ORDER BY created_at DESC",
+        (file_row["id"],),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_file(conn: sqlite3.Connection, user_id: int, path: str) -> bool:
+    file_row = get_file(conn, user_id, path)
+    if file_row is None:
+        return False
+    with conn:
+        conn.execute("DELETE FROM files WHERE id = ?", (file_row["id"],))
+    return True
+
+
+def stats(conn: sqlite3.Connection, blobs_dir: Path) -> dict:
+    files = conn.execute("SELECT COUNT(*) AS n FROM files").fetchone()["n"]
+    versions = conn.execute("SELECT COUNT(*) AS n FROM versions").fetchone()["n"]
+    blobs = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total FROM blobs").fetchone()
+    logical = conn.execute(
+        "SELECT COALESCE(SUM(size), 0) AS total FROM versions"
+    ).fetchone()["total"]
+    return {
+        "files": int(files),
+        "versions": int(versions),
+        "blobs": int(blobs["n"]),
+        "blob_bytes": int(blobs["total"]),
+        "logical_bytes": int(logical),
+        "saved_bytes": max(0, int(logical) - int(blobs["total"])),
+    }
+
+
+def gc(conn: sqlite3.Connection, blobs_dir: Path, dry_run: bool = True) -> list:
+    """删掉没有被任何版本引用的 blob。"""
+
+    used = {
+        row["sha"]
+        for row in conn.execute("SELECT DISTINCT sha FROM versions").fetchall()
+    }
+    removed = []
+    root = Path(blobs_dir)
+    if not root.exists():
+        return removed
+    for prefix in sorted(root.iterdir()):
+        if not prefix.is_dir():
+            continue
+        for middle in sorted(prefix.iterdir()):
+            if not middle.is_dir():
+                continue
+            for blob in sorted(middle.iterdir()):
+                if blob.name in used:
+                    continue
+                removed.append(blob.name)
+                if not dry_run:
+                    blob.unlink(missing_ok=True)
+    if not dry_run:
+        with conn:
+            conn.execute("DELETE FROM blobs WHERE sha NOT IN (SELECT DISTINCT sha FROM versions)")
+    return removed

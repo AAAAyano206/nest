@@ -1,0 +1,344 @@
+"""HTTP API v1。
+
+路由是手写的小表：method + 正则。认证走 Bearer token，
+每个请求开一个短连接，避免 SQLite 跨线程报错。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import sys
+import time
+import traceback
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Callable, Dict, List, Optional
+from urllib.parse import parse_qs, unquote, urlparse
+
+from . import __version__, auth, db, storage
+from .config import MAX_BODY, Config
+
+
+class ApiError(RuntimeError):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class Request:
+    method: str
+    path: str
+    query: Dict[str, List[str]]
+    headers: Dict[str, str]
+    body: bytes
+    params: Dict[str, str] = field(default_factory=dict)
+    token: str = ""
+    user: Optional[sqlite3.Row] = None
+
+
+@dataclass
+class Response:
+    status: int = 200
+    body: bytes = b""
+    headers: Dict[str, str] = field(default_factory=dict)
+    content_type: str = "application/json; charset=utf-8"
+
+
+def json_response(payload, status: int = 200) -> Response:
+    return Response(status=status, body=json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def error_response(status: int, code: str, message: str) -> Response:
+    return json_response({"error": {"code": code, "message": message}}, status=status)
+
+
+ROUTES: List[tuple] = []
+
+
+def route(method: str, pattern: str, auth_required: bool = True):
+    def register(handler):
+        ROUTES.append((method, re.compile(pattern), auth_required, handler))
+        return handler
+
+    return register
+
+
+def _json_body(request: Request) -> dict:
+    try:
+        payload = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ApiError(400, "bad_json", "请求体不是合法的 JSON")
+    if not isinstance(payload, dict):
+        raise ApiError(400, "bad_json", "请求体必须是 JSON 对象")
+    return payload
+
+
+def _token_from(request: Request) -> str:
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    return request.headers.get("x-nest-token", "") or request.query.get("token", [""])[0]
+
+
+@route("GET", r"^/api/v1/health$", auth_required=False)
+def health(conn, request: Request) -> Response:
+    return json_response(
+        {"ok": True, "name": "nest", "version": __version__, "schema": db.SCHEMA_VERSION}
+    )
+
+
+@route("POST", r"^/api/v1/auth/register$", auth_required=False)
+def register(conn, request: Request) -> Response:
+    payload = _json_body(request)
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    display_name = str(payload.get("display_name") or "")
+    role = "admin" if auth.user_count(conn) == 0 else "member"
+    user = auth.create_user(conn, username, password, display_name=display_name, role=role)
+    token, expires = auth.create_session(conn, user["id"], kind="web")
+    return json_response(
+        {
+            "user": {"id": user["id"], "username": user["username"], "role": user["role"]},
+            "token": token,
+            "expires_at": expires,
+        },
+        status=201,
+    )
+
+
+@route("POST", r"^/api/v1/auth/login$", auth_required=False)
+def login(conn, request: Request) -> Response:
+    payload = _json_body(request)
+    user, token, expires = auth.login(
+        conn, str(payload.get("username") or ""), str(payload.get("password") or "")
+    )
+    return json_response(
+        {
+            "user": {"id": user["id"], "username": user["username"], "role": user["role"]},
+            "token": token,
+            "expires_at": expires,
+        }
+    )
+
+
+@route("POST", r"^/api/v1/auth/logout$")
+def logout(conn, request: Request) -> Response:
+    auth.revoke(conn, request.token)
+    return Response(status=204)
+
+
+@route("GET", r"^/api/v1/me$")
+def me(conn, request: Request) -> Response:
+    user = request.user
+    return json_response(
+        {
+            "id": user["id"],
+            "username": user["username"],
+            "role": user["role"],
+            "display_name": user["display_name"],
+            "sessions": len(auth.list_sessions(conn, user["id"])),
+        }
+    )
+
+
+@route("GET", r"^/api/v1/files$")
+def files_list(conn, request: Request) -> Response:
+    return json_response({"files": storage.list_files(conn, request.user["id"])})
+
+
+@route("PUT", r"^/api/v1/files/(?P<path>.+)$")
+def file_put(conn, request: Request) -> Response:
+    path = unquote(request.params["path"])
+    result = storage.put_file(
+        conn,
+        request.app_blobs,
+        request.user["id"],
+        path,
+        request.body,
+        note=unquote(request.headers.get("x-nest-note", "")),
+    )
+    return json_response(result, status=201)
+
+
+@route("GET", r"^/api/v1/files/(?P<path>.+)/versions$")
+def file_versions(conn, request: Request) -> Response:
+    path = unquote(request.params["path"])
+    return json_response({"path": path, "versions": storage.history(conn, request.user["id"], path)})
+
+
+@route("GET", r"^/api/v1/files/(?P<path>.+)$")
+def file_get(conn, request: Request) -> Response:
+    path = unquote(request.params["path"])
+    version_id = request.query.get("v", [""])[0]
+    _file_row, version = storage.resolve(conn, request.user["id"], path, version_id)
+    try:
+        body = storage.read_blob(request.app_blobs, version["sha"])
+    except storage.StorageError as exc:
+        raise ApiError(410, "blob_missing", str(exc))
+    return Response(
+        status=200,
+        body=body,
+        content_type="application/octet-stream",
+        headers={
+            "X-Nest-Sha": version["sha"],
+            "X-Nest-Version": version["id"],
+            "X-Nest-Size": str(version["size"]),
+        },
+    )
+
+
+@route("DELETE", r"^/api/v1/files/(?P<path>.+)$")
+def file_delete(conn, request: Request) -> Response:
+    path = unquote(request.params["path"])
+    if not storage.delete_file(conn, request.user["id"], path):
+        raise ApiError(404, "not_found", "文件不存在：%s" % path)
+    return Response(status=204)
+
+
+@route("GET", r"^/api/v1/stats$")
+def stats(conn, request: Request) -> Response:
+    payload = storage.stats(conn, request.app_blobs)
+    payload["users"] = auth.user_count(conn)
+    payload["schema"] = db.current_version(conn)
+    return json_response(payload)
+
+
+class App:
+    """把配置、路由和请求日志黏在一起。"""
+
+    def __init__(self, config: Config):
+        self.config = config.ensure()
+        self.blobs = config.blobs_dir
+
+    def dispatch(self, method: str, target: str, headers: Dict[str, str], body: bytes) -> Response:
+        parsed = urlparse(target)
+        path = parsed.path or "/"
+        query = parse_qs(parsed.query or "")
+        request = Request(
+            method=method.upper(),
+            path=path,
+            query=query,
+            headers={key.lower(): value for key, value in headers.items()},
+            body=body,
+        )
+        try:
+            match = None
+            for route_method, pattern, auth_required, handler in ROUTES:
+                if route_method != request.method:
+                    continue
+                candidate = pattern.match(path)
+                if candidate:
+                    match = (auth_required, handler, candidate)
+                    break
+            if match is None:
+                raise ApiError(404, "not_found", "没有这个接口：%s %s" % (request.method, path))
+
+            auth_required, handler, candidate = match
+            request.params = {key: value for key, value in candidate.groupdict().items()}
+            conn = db.open_db(self.config.home)
+            try:
+                if auth_required:
+                    request.token = _token_from(request)
+                    user = auth.authenticate(conn, request.token)
+                    if user is None:
+                        raise ApiError(401, "unauthorized", "需要一个有效的 token")
+                    request.user = user
+                request.app_blobs = self.blobs  # type: ignore[attr-defined]
+                response = handler(conn, request)
+            finally:
+                conn.close()
+            return response
+        except ApiError as exc:
+            return error_response(exc.status, exc.code, exc.message)
+        except auth.AuthError as exc:
+            return error_response(400, "auth_error", str(exc))
+        except storage.StorageError as exc:
+            return error_response(404, "storage_error", str(exc))
+        except Exception:  # pragma: no cover - 兜底
+            traceback.print_exc()
+            return error_response(500, "internal", "服务端出错了")
+
+    def handle(self, method: str, target: str, headers: Dict[str, str], body: bytes) -> Response:
+        started = time.time()
+        response = self.dispatch(method, target, headers, body)
+        elapsed = (time.time() - started) * 1000
+        print(
+            "%s %s -> %d (%.1f ms)" % (method.upper(), target, response.status, elapsed),
+            file=sys.stderr,
+        )
+        return response
+
+
+def make_handler(app: App):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "nest/%s" % __version__
+        protocol_version = "HTTP/1.1"
+
+        def _read_body(self) -> bytes:
+            length = int(self.headers.get("content-length") or 0)
+            if length > MAX_BODY:
+                return None  # 交给调用方报 413
+            return self.rfile.read(length) if length else b""
+
+        def _send(self, response: Response) -> None:
+            self.send_response(response.status)
+            self.send_header("Content-Type", response.content_type)
+            self.send_header("Content-Length", str(len(response.body)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Nest-Token, X-Nest-Note")
+            self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Expose-Headers", "X-Nest-Sha, X-Nest-Version, X-Nest-Size")
+            for key, value in response.headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            if response.body:
+                self.wfile.write(response.body)
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self._send(Response(status=204))
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._send(app.handle("GET", self.path, dict(self.headers), b""))
+
+        def do_POST(self) -> None:  # noqa: N802
+            body = self._read_body()
+            if body is None:
+                self._send(error_response(413, "too_large", "请求体超过 %d 字节" % MAX_BODY))
+                return
+            self._send(app.handle("POST", self.path, dict(self.headers), body))
+
+        def do_PUT(self) -> None:  # noqa: N802
+            body = self._read_body()
+            if body is None:
+                self._send(error_response(413, "too_large", "请求体超过 %d 字节" % MAX_BODY))
+                return
+            self._send(app.handle("PUT", self.path, dict(self.headers), body))
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            self._send(app.handle("DELETE", self.path, dict(self.headers), b""))
+
+        def log_message(self, fmt, *args):  # 静音默认日志，App.handle 已经打了
+            return
+
+    return Handler
+
+
+def serve(config: Config) -> ThreadingHTTPServer:
+    app = App(config)
+    server = ThreadingHTTPServer((config.host, config.port), make_handler(app))
+    server.daemon_threads = True
+    return server
+
+
+def serve_in_thread(config: Config):
+    server = serve(config)
+    import threading
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread

@@ -1,0 +1,97 @@
+# nest 协议 v1
+
+所有接口都在 `/api/v1` 下，请求与响应都是 JSON（文件内容除外）。
+认证用 `Authorization: Bearer <token>`，也接受 `X-Nest-Token: <token>`。
+
+## 错误格式
+
+```json
+{"error": {"code": "unauthorized", "message": "需要一个有效的 token"}}
+```
+
+| 状态 | code | 场景 |
+| --- | --- | --- |
+| 400 | `bad_json` / `auth_error` | 请求体不是 JSON / 用户名口令不对 |
+| 401 | `unauthorized` | 缺 token 或 token 过期 |
+| 404 | `not_found` / `storage_error` | 路由不存在 / 文件不存在、路径非法 |
+| 410 | `blob_missing` | 版本还在，但内容文件被删了 |
+| 413 | `too_large` | 请求体超过 64 MB |
+| 500 | `internal` | 服务端异常 |
+
+## 接口
+
+### GET /health
+
+```json
+{"ok": true, "name": "nest", "version": "0.1.0", "schema": 1}
+```
+
+### POST /auth/register
+
+```json
+{"username": "alice", "password": "…", "display_name": "Alice"}
+```
+
+第一个注册的用户是 `admin`，之后是 `member`。成功返回 `201`：
+
+```json
+{"user": {"id": 1, "username": "alice", "role": "admin"},
+ "token": "nest_…", "expires_at": "2026-12-29T02:00:00Z"}
+```
+
+### POST /auth/login
+
+同注册的请求体，返回同上，状态 `200`。
+
+### POST /auth/logout
+
+吊销当前 token，`204`。
+
+### GET /me
+
+```json
+{"id": 1, "username": "alice", "role": "admin", "display_name": "Alice", "sessions": 2}
+```
+
+### GET /files
+
+```json
+{"files": [{"path": "notes/a.md", "sha": "…", "size": 123, "version": "…",
+            "versions": 2, "updated_at": "2026-11-29T02:00:00Z"}]}
+```
+
+### PUT /files/<path>
+
+请求体是原始字节（`Content-Type: application/octet-stream`），可选 `X-Nest-Note` 写版本备注（值要 URL 编码，因为 header 只允许 latin-1）。
+返回 `201` 与 `{"path", "sha", "size", "version", "created_at"}`。
+
+### GET /files/<path>[?v=<版本前缀>]
+
+返回文件字节，带响应头 `X-Nest-Sha`、`X-Nest-Version`、`X-Nest-Size`。
+`v` 可以是版本 id 的任意唯一前缀；不传就是当前版本。
+
+### GET /files/<path>/versions
+
+```json
+{"path": "notes/a.md", "versions": [{"id": "…", "sha": "…", "size": 10,
+                                     "note": "", "created_at": "…"}]}
+```
+
+### DELETE /files/<path>
+
+删除整条记录（连同它的所有版本），`204`；不存在返回 `404`。
+内容 blob 交给 `nest gc` 回收。
+
+### GET /stats
+
+```json
+{"files": 12, "versions": 30, "blobs": 18, "blob_bytes": 4096,
+ "logical_bytes": 8192, "saved_bytes": 4096, "users": 2, "schema": 1}
+```
+
+## 约定
+
+- 路径是相对路径，禁止 `..`、绝对路径与控制字符，最长 1024。
+- 版本号是随机 hex，客户端可以只传前缀。
+- 错误一律走上面的 JSON 结构；`204` 没有响应体。
+- 服务端不保存请求体之外的任何客户端状态（同步要等 M2）。

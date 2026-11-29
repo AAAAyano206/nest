@@ -1,0 +1,11 @@
+services:
+  nest:
+    build: .
+    image: nest:0.1
+    ports:
+      - "8780:8780"
+    environment:
+      NEST_HOME: /data
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nest"
+version = "0.1.0"
+description = "个人数据中枢：认证、内容寻址存储、同步、搜索、任务与 Web 控制台"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "ayano" }]
+keywords = ["self-hosted", "storage", "sync", "search", "personal-cloud", "sqlite"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Topic :: System :: Archiving :: Backup",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+nest = "nest.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/AAAAyano206/nest"
+Repository = "https://github.com/AAAAyano206/nest"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,107 @@
+"""给 CLI 用的 HTTP 客户端。"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_URL = "http://127.0.0.1:8780"
+
+
+class ClientError(RuntimeError):
+    def __init__(self, message: str, status: int = 0, code: str = ""):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def quote_path(path: str) -> str:
+    return "/".join(urllib.parse.quote(part, safe="") for part in path.split("/") if part)
+
+
+class NestClient:
+    def __init__(self, base_url: str = DEFAULT_URL, token: str = "", timeout: int = 60):
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.timeout = timeout
+
+    def request(self, method: str, path: str, body=None, raw: bool = False, note: str = ""):
+        url = self.base_url + path
+        headers = {"User-Agent": "nest-cli"}
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        data = None
+        if body is not None:
+            if isinstance(body, (bytes, bytearray)):
+                data = bytes(body)
+                headers["Content-Type"] = "application/octet-stream"
+            else:
+                data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                headers["Content-Type"] = "application/json"
+        if note:
+            # header 只能是 latin-1，备注按 URL 编码传，服务端再解回来
+            headers["X-Nest-Note"] = urllib.parse.quote(note, safe="")
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+
+        def _send():
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    return response.status, dict(response.headers), response.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code, dict(exc.headers or {}), exc.read()
+            except urllib.error.URLError as exc:
+                raise ClientError("连不上 %s：%s" % (self.base_url, exc.reason))
+
+        status, _headers, payload = _send()
+        if status >= 400:
+            message, code = "请求失败（%d）" % status, ""
+            try:
+                parsed = json.loads(payload.decode("utf-8"))
+                message = parsed.get("error", {}).get("message", message)
+                code = parsed.get("error", {}).get("code", "")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+            raise ClientError(message, status=status, code=code)
+        if raw:
+            return payload
+        if not payload:
+            return None
+        return json.loads(payload.decode("utf-8"))
+
+    # ---- 便捷方法 ----
+    def health(self):
+        return self.request("GET", "/api/v1/health")
+
+    def register(self, username: str, password: str, display_name: str = ""):
+        return self.request(
+            "POST",
+            "/api/v1/auth/register",
+            {"username": username, "password": password, "display_name": display_name},
+        )
+
+    def login(self, username: str, password: str):
+        return self.request("POST", "/api/v1/auth/login", {"username": username, "password": password})
+
+    def me(self):
+        return self.request("GET", "/api/v1/me")
+
+    def upload(self, path: str, data: bytes, note: str = ""):
+        return self.request("PUT", "/api/v1/files/" + quote_path(path), data, note=note)
+
+    def download(self, path: str, version: str = "") -> bytes:
+        suffix = "?v=" + urllib.parse.quote(version) if version else ""
+        return self.request("GET", "/api/v1/files/" + quote_path(path) + suffix, raw=True)
+
+    def list_files(self):
+        return self.request("GET", "/api/v1/files")["files"]
+
+    def delete(self, path: str):
+        return self.request("DELETE", "/api/v1/files/" + quote_path(path))
+
+    def versions(self, path: str):
+        return self.request("GET", "/api/v1/files/" + quote_path(path) + "/versions")["versions"]
+
+    def stats(self):
+        return self.request("GET", "/api/v1/stats")
