@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import audit, shares, tenants, __version__, auth, db, jobs, ops, search, storage, web
+from . import audit, circuit, ratelimit, shares, slo, tenants, __version__, auth, db, jobs, ops, search, storage, web
 from .config import MAX_BODY, Config
 
 
@@ -42,6 +42,7 @@ class Request:
     tenant: Optional[sqlite3.Row] = None
     member_ids: List[int] = field(default_factory=list)
     app_config: Optional[Config] = None
+    app: Optional[object] = None
 
 
 @dataclass
@@ -54,6 +55,13 @@ class Response:
 
 def json_response(payload, status: int = 200) -> Response:
     return Response(status=status, body=json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def _rate_key(request: Request) -> str:
+    token = request.headers.get("authorization") or request.headers.get("x-nest-token") or ""
+    if token.lower().startswith("bearer "):
+        token = token[7:]
+    return (token or request.query.get("token", [""])[0] or "anon")[:12]
 
 
 def error_response(status: int, code: str, message: str) -> Response:
@@ -447,6 +455,19 @@ def file_delete(conn, request: Request) -> Response:
     return Response(status=204)
 
 
+@route("GET", r"^/api/v1/slo$")
+def slo_status(conn, request: Request) -> Response:
+    payload = slo.snapshot()
+    app = request.app
+    payload["rate_limit"] = {
+        "enabled": bool(app and app.limiter.enabled),
+        "count": app.limiter.count if app else 0,
+        "window": app.limiter.window if app else 0,
+    }
+    payload["circuits"] = [breaker.snapshot() for breaker in (app.circuits.values() if app else [])]
+    return json_response(payload)
+
+
 @route("GET", r"^/api/v1/stats$")
 def stats(conn, request: Request) -> Response:
     payload = storage.stats(conn, request.app_blobs)
@@ -595,8 +616,21 @@ class App:
     def __init__(self, config: Config):
         self.config = config.ensure()
         self.blobs = config.blobs_dir
+        self.limiter = ratelimit.from_env()
+        self.circuits = {}
+
+    def breaker(self, name: str) -> circuit.CircuitBreaker:
+        if name not in self.circuits:
+            self.circuits[name] = circuit.CircuitBreaker(name)
+        return self.circuits[name]
 
     def dispatch(self, method: str, target: str, headers: Dict[str, str], body: bytes) -> Response:
+        started = time.time()
+        response = self._dispatch(method, target, headers, body)
+        slo.record((time.time() - started) * 1000, ok=response.status < 500)
+        return response
+
+    def _dispatch(self, method: str, target: str, headers: Dict[str, str], body: bytes) -> Response:
         parsed = urlparse(target)
         path = parsed.path or "/"
         query = parse_qs(parsed.query or "")
@@ -621,6 +655,11 @@ class App:
 
             auth_required, handler, candidate = match
             request.params = {key: value for key, value in candidate.groupdict().items()}
+            allowed, retry_after = self.limiter.allow(_rate_key(request))
+            if not allowed:
+                response = error_response(429, "rate_limited", "请求太快了，%.1f 秒后再试" % retry_after)
+                response.headers["Retry-After"] = str(int(retry_after) + 1)
+                return response
             conn = db.open_db(self.config.home)
             try:
                 if auth_required:
@@ -635,6 +674,7 @@ class App:
                     except tenants.TenantError as exc:
                         raise ApiError(403, "tenant_denied", str(exc))
                     request.member_ids = tenants.tenant_user_ids(conn, request.tenant["id"])
+                request.app = self
                 request.app_blobs = self.blobs  # type: ignore[attr-defined]
                 request.app_config = self.config  # type: ignore[attr-defined]
                 response = handler(conn, request)

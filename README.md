@@ -104,6 +104,29 @@ nest search 冲突                # 按内容搜（文本文件会自动建索�
 - 本地删掉的文件默认**不会**删远端；确定要删加 `--delete`。
 - 远端删掉的、本地没改过的文件，会被同步删除。
 
+## 稳定性：限流、熔断、SLO
+
+- **限流**：`NEST_RATE_LIMIT=100/60`（每分钟 100 次，按 token 分桶），超限返回 429 和 `Retry-After`。
+- **熔断**：`nest.circuit.CircuitBreaker`，closed → open（连续失败到阈值）→ half_open 探测恢复；冷却时间翻倍、上限 300 秒。
+- **SLO**：每个请求记延迟直方图，`GET /api/v1/slo` 返回可用性、p50/p95/p99 和各桶计数，同时挂在 `/metrics` 的请求计数器上。
+
+```bash
+NEST_RATE_LIMIT=600/60 nest serve
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8780/api/v1/slo
+```
+
+## gRPC
+
+除 HTTP 之外还有一个 gRPC 面（`Ping / PutFile / GetFile / ListFiles`），protobuf 定义在 `proto/nest.proto`：
+
+```bash
+nest grpc --port 8791
+```
+
+认证走 metadata：`authorization: Bearer <token>`。生成代码在 `nest/grpc_gen/`，改 proto 之后用
+`python -m grpc_tools.protoc -I proto --python_out=nest/grpc_gen --grpc_python_out=nest/grpc_gen proto/nest.proto`
+重新生成（记得把 `import nest_pb2` 改成相对导入）。
+
 ## 存储后端
 
 默认 SQLite + 每 blob 一个小文件；两个维度都能换：

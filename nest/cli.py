@@ -174,6 +174,21 @@ def cmd_init(args) -> int:
     return 0
 
 
+def cmd_grpc(args) -> int:
+    from . import grpcd
+
+    config = _config(args).ensure()
+    conn = db.open_db(config.home)
+    conn.close()
+    server = grpcd.serve(config, port=args.port)
+    print("数据目录：%s" % config.home)
+    try:
+        server.wait_for_termination()
+    except KeyboardInterrupt:
+        server.stop(0)
+    return 0
+
+
 def cmd_serve(args) -> int:
     config = _config(args).ensure()
     config.host = args.host
@@ -651,6 +666,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8780)
     serve_parser.set_defaults(func=cmd_serve)
+
+    grpc_parser = sub.add_parser("grpc", parents=[output], help="启动 gRPC 服务")
+    grpc_parser.add_argument("--port", type=int, default=8791)
+    grpc_parser.set_defaults(func=cmd_grpc)
 
     user = sub.add_parser("user", parents=[output], help="用户管理")
     user_sub = user.add_subparsers(dest="user_command")

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.10.0 — 2026-11-29
+
+稳定性与 gRPC。
+
+- `nest/ratelimit.py`：按 token 分桶的令牌桶，`NEST_RATE_LIMIT=次数/秒数` 开启，超限 429 + Retry-After
+- `nest/circuit.py`：closed/open/half_open 熔断器，冷却翻倍、半开探测
+- `nest/slo.py`：延迟直方图，`GET /api/v1/slo` 返回可用性与 p50/p95/p99
+- gRPC 面：`proto/nest.proto` + `nest/grpc_gen/` + `nest/grpcd.py`，`nest grpc --port 8791`
+- 测试：限流/熔断/SLO 7 条、gRPC 3 条
+
 ## v0.9.0 — 2026-11-29
 
 存储双后端与基准。

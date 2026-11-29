@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package nest.v1;
+
+// nest 的最小 gRPC 面：健康检查 + 文件读写 + 列表。
+service Nest {
+  rpc Ping(PingRequest) returns (PingReply);
+  rpc PutFile(PutFileRequest) returns (PutFileReply);
+  rpc GetFile(GetFileRequest) returns (GetFileReply);
+  rpc ListFiles(ListFilesRequest) returns (ListFilesReply);
+}
+
+message PingRequest {}
+
+message PingReply {
+  string version = 1;
+  int32 schema = 2;
+}
+
+message PutFileRequest {
+  string path = 1;
+  bytes data = 2;
+  string note = 3;
+}
+
+message PutFileReply {
+  string path = 1;
+  string sha = 2;
+  string version = 3;
+  int64 size = 4;
+}
+
+message GetFileRequest {
+  string path = 1;
+  string version = 2;
+}
+
+message GetFileReply {
+  string path = 1;
+  bytes data = 2;
+  string sha = 3;
+  string version = 4;
+}
+
+message ListFilesRequest {
+  int32 limit = 1;
+}
+
+message FileInfo {
+  string path = 1;
+  int64 size = 2;
+  string version = 3;
+  string updated_at = 4;
+}
+
+message ListFilesReply {
+  repeated FileInfo files = 1;
+}
